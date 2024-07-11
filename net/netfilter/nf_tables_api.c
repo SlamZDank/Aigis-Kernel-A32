@@ -112,6 +112,7 @@ static void nft_ctx_init(struct nft_ctx *ctx,
 	ctx->portid	= NETLINK_CB(skb).portid;
 	ctx->report	= nlmsg_report(nlh);
 	ctx->seq	= nlh->nlmsg_seq;
+	ctx->level	= 0;
 }
 
 static struct nft_trans *nft_trans_alloc_gfp(const struct nft_ctx *ctx,
@@ -5715,6 +5716,9 @@ EXPORT_SYMBOL_GPL(nft_chain_validate_hooks);
  *
  * The loop check is performed whenever a new jump verdict is added to an
  * expression or verdict map or a verdict map is bound to a new chain.
+ *
+ * A loop that does not contain the source chain would never end, so the walk
+ * also stops when it gets deeper than the jump stack.
  */
 
 static int nf_tables_check_loops(const struct nft_ctx *ctx,
@@ -5742,17 +5746,14 @@ static int nf_tables_loop_check_setelem(const struct nft_ctx *ctx,
 	}
 }
 
-static int nf_tables_check_loops(const struct nft_ctx *ctx,
-				 const struct nft_chain *chain)
+static int __nf_tables_check_loops(const struct nft_ctx *ctx,
+				   const struct nft_chain *chain)
 {
 	const struct nft_rule *rule;
 	const struct nft_expr *expr, *last;
 	struct nft_set *set;
 	struct nft_set_binding *binding;
 	struct nft_set_iter iter;
-
-	if (ctx->chain == chain)
-		return -ELOOP;
 
 	list_for_each_entry(rule, &chain->rules, list) {
 		nft_rule_for_each_expr(expr, last, rule) {
@@ -5807,6 +5808,24 @@ static int nf_tables_check_loops(const struct nft_ctx *ctx,
 	}
 
 	return 0;
+}
+
+static int nf_tables_check_loops(const struct nft_ctx *ctx,
+				 const struct nft_chain *chain)
+{
+	struct nft_ctx *pctx = (struct nft_ctx *)ctx;
+	int err;
+
+	if (ctx->chain == chain)
+		return -ELOOP;
+	if (ctx->level >= NFT_JUMP_STACK_SIZE)
+		return -EMLINK;
+
+	pctx->level++;
+	err = __nf_tables_check_loops(ctx, chain);
+	pctx->level--;
+
+	return err;
 }
 
 /**

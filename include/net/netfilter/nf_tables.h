@@ -168,6 +168,7 @@ struct nft_ctx {
 	const struct nlattr * const 	*nla;
 	u32				portid;
 	u32				seq;
+	u8				level;
 	bool				report;
 };
 
