@@ -561,7 +561,6 @@ out:
 		pkt_len = 1;
 	qdisc_skb_cb(skb)->pkt_len = pkt_len;
 }
-EXPORT_SYMBOL(__qdisc_calculate_pkt_len);
 
 void qdisc_warn_nonwc(const char *txt, struct Qdisc *qdisc)
 {
@@ -962,6 +961,9 @@ skip:
 
 			if (cl) {
 				if (new && new->ops == &noqueue_qdisc_ops)
+					err = -EINVAL;
+				else if (new && !(parent->flags & TCQ_F_MQROOT) &&
+					 rcu_access_pointer(new->stab))
 					err = -EINVAL;
 				else
 					err = cops->graft(parent, cl, new, &old);
