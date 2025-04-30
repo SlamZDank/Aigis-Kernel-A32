@@ -6149,7 +6149,13 @@ static int check_helper_call(struct bpf_verifier_env *env,
 	}
 
 	/* With LD_ABS/IND some JITs save/restore skb from r1. */
-	changes_data = bpf_helper_changes_pkt_data(fn->func);
+	/* A tail-called program could call any of the helpers that do. It only
+	 * returns to this program if the tail call was made in a subprog, a
+	 * failed tail call changes nothing.
+	 */
+	changes_data = bpf_helper_changes_pkt_data(fn->func) ||
+		       (func_id == BPF_FUNC_tail_call &&
+			env->cur_state->curframe);
 	if (changes_data && fn->arg1_type != ARG_PTR_TO_CTX) {
 		verbose(env, "kernel subsystem misconfigured func %s#%d: r1 != ctx\n",
 			func_id_name(func_id), func_id);
