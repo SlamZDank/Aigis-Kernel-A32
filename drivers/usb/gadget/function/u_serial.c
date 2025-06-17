@@ -455,8 +455,8 @@ __acquires(&port->port_lock)
 			break;
 	}
 
-	if (do_tty_wake && port->port.tty)
-		tty_wakeup(port->port.tty);
+	if (do_tty_wake)
+		tty_port_tty_wakeup(&port->port);
 	return status;
 }
 
@@ -768,7 +768,7 @@ static int gs_start_io(struct gs_port *port)
 		/* Unblock any pending writes into our circular buffer, in case
 		 * we didn't in gs_start_tx() */
 		if (port->port.tty)
-			tty_wakeup(port->port.tty);
+			tty_port_tty_wakeup(&port->port);
 	} else {
 		gs_free_requests(ep, head, &port->read_allocated);
 		gs_free_requests(port->port_usb->in, &port->write_pool,
