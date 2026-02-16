@@ -202,7 +202,6 @@ static void prepare_silent_urb(struct snd_usb_endpoint *ep,
 		extra = sizeof(packet_length);
 
 	for (i = 0; i < ctx->packets; ++i) {
-		unsigned int offset;
 		unsigned int length;
 		int counts;
 
@@ -212,30 +211,32 @@ static void prepare_silent_urb(struct snd_usb_endpoint *ep,
 			counts = snd_usb_endpoint_next_packet_size(ep);
 
 		length = counts * ep->stride; /* number of silent bytes */
-		offset = offs * ep->stride + extra * i;
-		urb->iso_frame_desc[i].offset = offset;
+		if (offs + length + extra > ctx->buffer_size)
+			break;
+		urb->iso_frame_desc[i].offset = offs;
 		urb->iso_frame_desc[i].length = length + extra;
 		if (extra) {
 			packet_length = cpu_to_le32(length);
 			if (ep->databuf_sram) {
-				memcpy_toio(urb->transfer_buffer + offset,
+				memcpy_toio(urb->transfer_buffer + offs,
 					&packet_length, sizeof(packet_length));
 			} else {
-				memcpy(urb->transfer_buffer + offset,
+				memcpy(urb->transfer_buffer + offs,
 					&packet_length, sizeof(packet_length));
 			}
+			offs += extra;
 		}
 		if (ep->databuf_sram)
-			memset_io(urb->transfer_buffer + offset + extra,
+			memset_io(urb->transfer_buffer + offs,
 				ep->silence_value, length);
 		else
-			memset(urb->transfer_buffer + offset + extra,
+			memset(urb->transfer_buffer + offs,
 				ep->silence_value, length);
-		offs += counts;
+		offs += length;
 	}
 
-	urb->number_of_packets = ctx->packets;
-	urb->transfer_buffer_length = offs * ep->stride + ctx->packets * extra;
+	urb->number_of_packets = i;
+	urb->transfer_buffer_length = offs;
 }
 
 /*
