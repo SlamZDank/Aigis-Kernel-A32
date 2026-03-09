@@ -3076,6 +3076,9 @@ ctnetlink_parse_expect_nat(const struct nlattr *attr,
 	if (!tb[CTA_EXPECT_NAT_DIR] || !tb[CTA_EXPECT_NAT_TUPLE])
 		return -EINVAL;
 
+	if (ntohl(nla_get_be32(tb[CTA_EXPECT_NAT_DIR])) > IP_CT_DIR_REPLY)
+		return -ERANGE;
+
 	err = ctnetlink_parse_tuple((const struct nlattr * const *)tb,
 				    &nat_tuple, CTA_EXPECT_NAT_TUPLE,
 				    u3, NULL);
