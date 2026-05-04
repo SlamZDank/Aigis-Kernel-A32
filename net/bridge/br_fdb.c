@@ -198,7 +198,7 @@ static void fdb_delete_local(struct net_bridge *br,
 		vg = nbp_vlan_group(op);
 		if (op != p && ether_addr_equal(op->dev->dev_addr, addr) &&
 		    (!vid || br_vlan_find(vg, vid))) {
-			f->dst = op;
+			WRITE_ONCE(f->dst, op);
 			f->added_by_user = 0;
 			return;
 		}
@@ -209,7 +209,7 @@ static void fdb_delete_local(struct net_bridge *br,
 	/* Maybe bridge device has same hw addr? */
 	if (p && ether_addr_equal(br->dev->dev_addr, addr) &&
 	    (!vid || (v && br_vlan_should_use(v)))) {
-		f->dst = NULL;
+		WRITE_ONCE(f->dst, NULL);
 		f->added_by_user = 0;
 		return;
 	}
@@ -407,6 +407,7 @@ void br_fdb_delete_by_port(struct net_bridge *br,
  * if an addr is on some other bridge port */
 int br_fdb_test_addr(struct net_device *dev, unsigned char *addr)
 {
+	const struct net_bridge_port *dst;
 	struct net_bridge_fdb_entry *fdb;
 	struct net_bridge_port *port;
 	int ret;
@@ -417,8 +418,9 @@ int br_fdb_test_addr(struct net_device *dev, unsigned char *addr)
 		ret = 0;
 	else {
 		fdb = br_fdb_find_rcu(port->br, addr, 0);
-		ret = fdb && fdb->dst && fdb->dst->dev != dev &&
-			fdb->dst->state == BR_STATE_FORWARDING;
+		dst = fdb ? READ_ONCE(fdb->dst) : NULL;
+		ret = dst && dst->dev != dev &&
+			dst->state == BR_STATE_FORWARDING;
 	}
 	rcu_read_unlock();
 
@@ -433,6 +435,7 @@ int br_fdb_test_addr(struct net_device *dev, unsigned char *addr)
 int br_fdb_fillbuf(struct net_bridge *br, void *buf,
 		   unsigned long maxnum, unsigned long skip)
 {
+	const struct net_bridge_port *dst;
 	struct __fdb_entry *fe = buf;
 	int i, num = 0;
 	struct net_bridge_fdb_entry *f;
@@ -449,7 +452,8 @@ int br_fdb_fillbuf(struct net_bridge *br, void *buf,
 				continue;
 
 			/* ignore pseudo entry for local MAC address */
-			if (!f->dst)
+			dst = READ_ONCE(f->dst);
+			if (!dst)
 				continue;
 
 			if (skip) {
@@ -461,8 +465,8 @@ int br_fdb_fillbuf(struct net_bridge *br, void *buf,
 			memcpy(fe->mac_addr, f->addr.addr, ETH_ALEN);
 
 			/* due to ABI compat need to split into hi/lo */
-			fe->port_no = f->dst->port_no;
-			fe->port_hi = f->dst->port_no >> 8;
+			fe->port_no = dst->port_no;
+			fe->port_hi = dst->port_no >> 8;
 
 			fe->is_local = f->is_local;
 			if (!f->is_static)
@@ -623,6 +627,7 @@ static int fdb_fill_info(struct sk_buff *skb, const struct net_bridge *br,
 			 const struct net_bridge_fdb_entry *fdb,
 			 u32 portid, u32 seq, int type, unsigned int flags)
 {
+	const struct net_bridge_port *dst = READ_ONCE(fdb->dst);
 	unsigned long now = jiffies;
 	struct nda_cacheinfo ci;
 	struct nlmsghdr *nlh;
@@ -638,7 +643,7 @@ static int fdb_fill_info(struct sk_buff *skb, const struct net_bridge *br,
 	ndm->ndm_pad2    = 0;
 	ndm->ndm_flags	 = 0;
 	ndm->ndm_type	 = 0;
-	ndm->ndm_ifindex = fdb->dst ? fdb->dst->dev->ifindex : br->dev->ifindex;
+	ndm->ndm_ifindex = dst ? dst->dev->ifindex : br->dev->ifindex;
 	ndm->ndm_state   = fdb_to_nud(br, fdb);
 
 	if (fdb->offloaded)
@@ -727,12 +732,13 @@ int br_fdb_dump(struct sk_buff *skb,
 		struct net_bridge_fdb_entry *f;
 
 		hlist_for_each_entry_rcu(f, &br->hash[i], hlist) {
+			const struct net_bridge_port *dst = READ_ONCE(f->dst);
 
 			if (*idx < cb->args[2])
 				goto skip;
 
 			if (filter_dev &&
-			    (!f->dst || f->dst->dev != filter_dev)) {
+			    (!dst || dst->dev != filter_dev)) {
 				if (filter_dev != dev)
 					goto skip;
 				/* !f->dst is a special case for bridge
@@ -740,10 +746,10 @@ int br_fdb_dump(struct sk_buff *skb,
 				 * Therefore need a little more filtering
 				 * we only want to dump the !f->dst case
 				 */
-				if (f->dst)
+				if (dst)
 					goto skip;
 			}
-			if (!filter_dev && f->dst)
+			if (!filter_dev && dst)
 				goto skip;
 
 			err = fdb_fill_info(skb, br, f,
