@@ -884,16 +884,26 @@ static ssize_t modalias_show(struct device *dev, struct device_attribute *a,
 }
 static DEVICE_ATTR_RO(modalias);
 
+/* platform_match() reads driver_override without the device lock */
+static DEFINE_SPINLOCK(driver_override_lock);
+
 static ssize_t driver_override_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t count)
 {
 	struct platform_device *pdev = to_platform_device(dev);
+	const char *new = NULL, *old;
 	int ret;
 
-	ret = driver_set_override(dev, &pdev->driver_override, buf, count);
+	ret = driver_set_override(dev, &new, buf, count);
 	if (ret)
 		return ret;
+
+	spin_lock(&driver_override_lock);
+	old = pdev->driver_override;
+	pdev->driver_override = new;
+	spin_unlock(&driver_override_lock);
+	kfree(old);
 
 	return count;
 }
@@ -904,9 +914,9 @@ static ssize_t driver_override_show(struct device *dev,
 	struct platform_device *pdev = to_platform_device(dev);
 	ssize_t len;
 
-	device_lock(dev);
+	spin_lock(&driver_override_lock);
 	len = sprintf(buf, "%s\n", pdev->driver_override);
-	device_unlock(dev);
+	spin_unlock(&driver_override_lock);
 	return len;
 }
 static DEVICE_ATTR_RW(driver_override);
@@ -969,10 +979,15 @@ static int platform_match(struct device *dev, struct device_driver *drv)
 {
 	struct platform_device *pdev = to_platform_device(dev);
 	struct platform_driver *pdrv = to_platform_driver(drv);
+	int ret = -1;
 
 	/* When driver_override is set, only bind to the matching driver */
+	spin_lock(&driver_override_lock);
 	if (pdev->driver_override)
-		return !strcmp(pdev->driver_override, drv->name);
+		ret = !strcmp(pdev->driver_override, drv->name);
+	spin_unlock(&driver_override_lock);
+	if (ret >= 0)
+		return ret;
 
 	/* Attempt an OF style match first */
 	if (of_driver_match_device(dev, drv))
