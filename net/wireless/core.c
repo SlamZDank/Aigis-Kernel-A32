@@ -1283,11 +1283,17 @@ static int cfg80211_netdev_notifier_call(struct notifier_block *nb,
 			sysfs_remove_link(&dev->dev.kobj, "phy80211");
 			list_del_rcu(&wdev->list);
 			rdev->devlist_generation++;
+			/*
+			 * nl80211_netlink_notify() may have found this wdev
+			 * and queued the work after NETDEV_GOING_DOWN, wait
+			 * for it before the work is stopped for good.
+			 */
+			synchronize_rcu();
+			cancel_work_sync(&wdev->disconnect_wk);
 			cfg80211_mlme_purge_registrations(wdev);
 #ifdef CONFIG_CFG80211_WEXT
 			kzfree(wdev->wext.keys);
 #endif
-			flush_work(&wdev->disconnect_wk);
 			cfg80211_cqm_config_free(wdev);
 		}
 		/*
