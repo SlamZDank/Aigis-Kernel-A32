@@ -302,13 +302,15 @@ static inline void prepare_inbound_urb(struct snd_usb_endpoint *ep,
 	case SND_USB_ENDPOINT_TYPE_DATA:
 		offs = 0;
 		for (i = 0; i < urb_ctx->packets; i++) {
+			if (offs + ep->curpacksize > urb_ctx->buffer_size)
+				break;
 			urb->iso_frame_desc[i].offset = offs;
 			urb->iso_frame_desc[i].length = ep->curpacksize;
 			offs += ep->curpacksize;
 		}
 
 		urb->transfer_buffer_length = offs;
-		urb->number_of_packets = urb_ctx->packets;
+		urb->number_of_packets = i;
 		break;
 
 	case SND_USB_ENDPOINT_TYPE_SYNC:
@@ -657,6 +659,7 @@ static int data_ep_set_params(struct snd_usb_endpoint *ep,
 			      struct snd_usb_endpoint *sync_ep)
 {
 	unsigned int maxsize, minsize, packs_per_ms, max_packs_per_urb;
+	unsigned int sram_size;
 	unsigned int max_packs_per_period, urbs_per_period, urb_packs;
 	unsigned int max_urbs, i;
 	int frame_bits = snd_pcm_format_physical_width(pcm_format) * channels;
@@ -838,12 +841,15 @@ static int data_ep_set_params(struct snd_usb_endpoint *ep,
 	}
 
 	/* allocate and initialize data urbs */
+	sram_size = ep->nurbs * maxsize * urb_packs;
+	if (fmt->fmt_type == UAC_FORMAT_TYPE_II)
+		sram_size += ep->nurbs * maxsize; /* transfer delimiters */
 	if (usb_pipein(ep->pipe))
 		ep->databuf = mtk_usb_alloc_sram(USB_AUDIO_DATA_IN,
-				ep->nurbs * maxsize * urb_packs, &ep->data_dma);
+				sram_size, &ep->data_dma);
 	else
 		ep->databuf = mtk_usb_alloc_sram(USB_AUDIO_DATA_OUT,
-				ep->nurbs * maxsize * urb_packs, &ep->data_dma);
+				sram_size, &ep->data_dma);
 
 	if (ep->databuf)
 		ep->databuf_sram = 1;
@@ -852,10 +858,10 @@ static int data_ep_set_params(struct snd_usb_endpoint *ep,
 		u->index = i;
 		u->ep = ep;
 		u->packets = urb_packs;
-		u->buffer_size = maxsize * u->packets;
 
 		if (fmt->fmt_type == UAC_FORMAT_TYPE_II)
 			u->packets++; /* for transfer delimiter */
+		u->buffer_size = maxsize * u->packets;
 		u->urb = usb_alloc_urb(u->packets, GFP_KERNEL);
 		if (!u->urb)
 			goto out_of_memory;
