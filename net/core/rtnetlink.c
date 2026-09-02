@@ -2271,6 +2271,10 @@ static int do_setlink(const struct sk_buff *skb,
 		unsigned int value = nla_get_u32(tb[IFLA_TXQLEN]);
 		unsigned int orig_len = dev->tx_queue_len;
 
+		if (value > S16_MAX) {
+			err = -ERANGE;
+			goto errout;
+		}
 		if (dev->tx_queue_len ^ value) {
 			dev->tx_queue_len = value;
 			err = call_netdevice_notifiers(
@@ -2630,6 +2634,9 @@ struct net_device *rtnl_create_link(struct net *net,
 
 	if (num_rx_queues < 1 || num_rx_queues > 4096)
 		return ERR_PTR(-EINVAL);
+
+	if (tb[IFLA_TXQLEN] && nla_get_u32(tb[IFLA_TXQLEN]) > S16_MAX)
+		return ERR_PTR(-ERANGE);
 
 	dev = alloc_netdev_mqs(ops->priv_size, ifname, name_assign_type,
 			       ops->setup, num_tx_queues, num_rx_queues);
