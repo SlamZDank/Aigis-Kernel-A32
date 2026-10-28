@@ -2004,12 +2004,18 @@ static int __dev_forward_skb2(struct net_device *dev, struct sk_buff *skb,
 {
 	int ret = ____dev_forward_skb(dev, skb, check_mtu);
 
-	if (likely(!ret)) {
-		skb->protocol = eth_type_trans(skb, dev);
-		skb_postpull_rcsum(skb, eth_hdr(skb), ETH_HLEN);
-	}
+	if (unlikely(ret))
+		return ret;
 
-	return ret;
+	if (unlikely(!pskb_may_pull(skb, ETH_HLEN))) {
+		atomic_long_inc(&dev->rx_dropped);
+		kfree_skb(skb);
+		return NET_RX_DROP;
+	}
+	skb->protocol = eth_type_trans(skb, dev);
+	skb_postpull_rcsum(skb, eth_hdr(skb), ETH_HLEN);
+
+	return 0;
 }
 
 int __dev_forward_skb(struct net_device *dev, struct sk_buff *skb)
