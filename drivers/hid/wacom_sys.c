@@ -735,15 +735,22 @@ static void wacom_remove_shared_data(void *res)
 	struct wacom_wac *wacom_wac = &wacom->wacom_wac;
 
 	if (wacom_wac->shared) {
+		struct hid_device *touch, *pen;
+
 		data = container_of(wacom_wac->shared, struct wacom_hdev_data,
 				    shared);
 
 		mutex_lock(&wacom_udev_list_lock);
-		if (wacom_wac->shared->touch == wacom->hdev) {
-			wacom_wac->shared->touch = NULL;
+		touch = rcu_dereference_protected(wacom_wac->shared->touch,
+						  lockdep_is_held(&wacom_udev_list_lock));
+		pen = rcu_dereference_protected(wacom_wac->shared->pen,
+						lockdep_is_held(&wacom_udev_list_lock));
+
+		if (touch == wacom->hdev) {
+			rcu_assign_pointer(wacom_wac->shared->touch, NULL);
 			rcu_assign_pointer(wacom_wac->shared->touch_input, NULL);
-		} else if (wacom_wac->shared->pen == wacom->hdev) {
-			wacom_wac->shared->pen = NULL;
+		} else if (pen == wacom->hdev) {
+			rcu_assign_pointer(wacom_wac->shared->pen, NULL);
 		}
 		mutex_unlock(&wacom_udev_list_lock);
 
@@ -791,9 +798,9 @@ static int wacom_add_shared_data(struct hid_device *hdev)
 	}
 
 	if (wacom_wac->features.device_type & WACOM_DEVICETYPE_TOUCH)
-		wacom_wac->shared->touch = hdev;
+		rcu_assign_pointer(wacom_wac->shared->touch, hdev);
 	else if (wacom_wac->features.device_type & WACOM_DEVICETYPE_PEN)
-		wacom_wac->shared->pen = hdev;
+		rcu_assign_pointer(wacom_wac->shared->pen, hdev);
 
 out:
 	mutex_unlock(&wacom_udev_list_lock);
@@ -2161,14 +2168,17 @@ static void wacom_set_shared_values(struct wacom_wac *wacom_wac)
 	struct wacom *wacom = container_of(wacom_wac, struct wacom,
 					   wacom_wac);
 	struct input_dev *touch_input;
+	struct hid_device *touch;
 
 	mutex_lock(&wacom_udev_list_lock);
 
+	touch = rcu_dereference_protected(wacom_wac->shared->touch,
+					  lockdep_is_held(&wacom_udev_list_lock));
+
 	if ((wacom_wac->features.device_type & WACOM_DEVICETYPE_TOUCH) &&
-	    (wacom_wac->shared->touch == wacom->hdev ||
-	     !wacom_wac->shared->touch)) {
+	    (touch == wacom->hdev || !touch)) {
 		wacom_wac->shared->type = wacom_wac->features.type;
-		wacom_wac->shared->touch = wacom->hdev;
+		rcu_assign_pointer(wacom_wac->shared->touch, wacom->hdev);
 		rcu_assign_pointer(wacom_wac->shared->touch_input,
 				   wacom_wac->touch_input);
 	}
@@ -2611,18 +2621,20 @@ static void wacom_mode_change_work(struct work_struct *work)
 	struct wacom *wacom1 = NULL;
 	struct wacom *wacom2 = NULL;
 	bool is_direct = wacom->wacom_wac.is_direct_mode;
+	struct hid_device *pen = rcu_access_pointer(shared->pen);
+	struct hid_device *touch = rcu_access_pointer(shared->touch);
 	int error = 0;
 
-	if (shared->pen) {
-		wacom1 = hid_get_drvdata(shared->pen);
+	if (pen) {
+		wacom1 = hid_get_drvdata(pen);
 		wacom_release_resources(wacom1);
 		hid_hw_stop(wacom1->hdev);
 		wacom1->wacom_wac.has_mode_change = true;
 		wacom1->wacom_wac.is_direct_mode = is_direct;
 	}
 
-	if (shared->touch) {
-		wacom2 = hid_get_drvdata(shared->touch);
+	if (touch) {
+		wacom2 = hid_get_drvdata(touch);
 		wacom_release_resources(wacom2);
 		hid_hw_stop(wacom2->hdev);
 		wacom2->wacom_wac.has_mode_change = true;
