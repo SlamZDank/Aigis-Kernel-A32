@@ -160,8 +160,25 @@ _decode_session6(struct sk_buff *skb, struct flowi *fl, int reverse)
 		exthdr = (struct ipv6_opt_hdr *)(nh + offset);
 
 		switch (nexthdr) {
-		case NEXTHDR_FRAGMENT:
-			onlyproto = 1;
+		case NEXTHDR_FRAGMENT: {
+			struct frag_hdr *fh = NULL;
+
+			/* An atomic fragment holds the whole packet, only a
+			 * real fragment has no usable transport header.
+			 */
+			if (nh + offset + sizeof(*fh) < skb->data ||
+			    pskb_may_pull(skb, nh + offset + sizeof(*fh) - skb->data)) {
+				nh = skb_network_header(skb);
+				fh = (struct frag_hdr *)(nh + offset);
+			}
+			if (!fh || (fh->frag_off & htons(IP6_OFFSET | IP6_MF)))
+				onlyproto = 1;
+
+			exthdr = (struct ipv6_opt_hdr *)(nh + offset);
+			nexthdr = exthdr->nexthdr;
+			offset += sizeof(*fh);
+			break;
+		}
 		case NEXTHDR_ROUTING:
 		case NEXTHDR_HOP:
 		case NEXTHDR_DEST:
