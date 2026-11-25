@@ -3781,7 +3781,7 @@ static u32 __bpf_skb_min_len(const struct sk_buff *skb)
 		offset = skb_checksum_start_offset(skb) +
 			 skb->csum_offset + sizeof(__sum16);
 		if (offset > 0)
-			min_len = offset;
+			min_len = max_t(u32, min_len, offset);
 	}
 	return min_len;
 }
