@@ -1,0 +1,46 @@
+name: Update NoMount
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    name: Update NoMount (${{ matrix.ref }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [main-bakasu, main-ksun, bpf-5.15-legion]
+    concurrency:
+      group: update-nomount-${{ matrix.ref }}
+      cancel-in-progress: false
+    env:
+      TARGET_BRANCH: ${{ matrix.ref }}
+
+    steps:
+      - name: Checkout source branch
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/${{ matrix.ref }}
+
+      - name: Update the NoMount pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          current=$(git rev-parse HEAD:NoMount)
+          test "$(git ls-tree HEAD -- NoMount | cut -d' ' -f1)" = 160000
+          target=$(git ls-remote --exit-code https://github.com/maxsteeel/nomount.git refs/heads/master | cut -f1)
+          [[ "$target" =~ ^[0-9a-f]{40}$ ]]
+          echo "NoMount: $current -> $target"
+          if [[ "$current" == "$target" ]]; then
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git update-index --cacheinfo "160000,$target,NoMount"
+          git commit -m "chore: bump NoMount to ${target:0:8} [skip ci]"
+          git push origin "HEAD:refs/heads/$TARGET_BRANCH"

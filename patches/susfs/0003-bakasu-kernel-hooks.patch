@@ -1,0 +1,795 @@
+Subject: [PATCH] Wire A32 SUSFS into upstream BakaSU
+
+Keep the A32 preinit and inline hook integration from 7dd65a14b2ea in the
+parent kernel. BakaSU itself stays at its unmodified gitlink revision.
+
+diff --git a/drivers/input/input.c b/drivers/input/input.c
+index 865bf6a47d3e6b4929009829a75557561cc60d1b..e9689b15adc57e57be77faad6e002d7b786dd6ea 100644
+--- a/drivers/input/input.c
++++ b/drivers/input/input.c
+@@ -377,17 +377,20 @@ static int input_get_disposition(struct input_dev *dev,
+ 	return disposition;
+ }
+ #ifdef CONFIG_KSU
+-extern bool ksu_input_hook __read_mostly;
++extern struct static_key_true ksu_is_input_hook_enabled;
+ extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);
+ #endif
++
+ static void input_handle_event(struct input_dev *dev,
+ 			       unsigned int type, unsigned int code, int value)
+ {
+ 	int disposition = input_get_disposition(dev, type, code, &value);
+-#ifdef CONFIG_KSU
+-	if (unlikely(ksu_input_hook))
++#ifdef CONFIG_KSU_SUSFS
++	if (static_branch_unlikely(&ksu_is_input_hook_enabled))
+ 		ksu_handle_input_handle_event(&type, &code, &value);
+ #endif
++
++
+ 	if (disposition != INPUT_IGNORE_EVENT && type != EV_SYN)
+ 		add_input_randomness(type, code, value);
+ 
+diff --git a/fs/bakasu_preinit.h b/fs/bakasu_preinit.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c9e107f9917f6003e4a23cfdfe53a4a36090310b
+--- /dev/null
++++ b/fs/bakasu_preinit.h
+@@ -0,0 +1,60 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/* Included by exec.c after its private struct user_arg_ptr definition. */
++#ifndef _FS_BAKASU_PREINIT_H
++#define _FS_BAKASU_PREINIT_H
++
++extern int ksu_setup_preinit_file(struct filename **filename_ptr,
++				struct user_arg_ptr *argv);
++
++static void bakasu_preinit_close(int *fd)
++{
++	if (*fd >= 0) {
++		__close_fd(current->files, *fd);
++		*fd = -1;
++	}
++}
++
++static struct filename *bakasu_preinit_prepare(struct filename *original,
++				struct user_arg_ptr *argv, int *runner_fd)
++{
++	struct filename *scratch;
++	char expected[32];
++	int fd;
++
++	if (current->pid != 1 || IS_ERR_OR_NULL(original) ||
++	    strcmp(original->name, "/system/bin/init"))
++		return NULL;
++
++	/* getname_kernel() embeds this short name in a names_cache allocation. */
++	BUILD_BUG_ON(PATH_MAX - offsetof(struct filename, iname) < sizeof(expected));
++	scratch = getname_kernel(original->name);
++	if (IS_ERR(scratch))
++		return NULL;
++
++	/*
++	 * Upstream overwrites in place without appending a NUL. Reserve and zero
++	 * enough space for /proc/self/fd/ plus any nonnegative int descriptor.
++	 * Never pass the caller's original (possibly audited/shared) filename.
++	 */
++	memset((char *)scratch->name, 0, sizeof(expected));
++	strlcpy((char *)scratch->name, original->name, sizeof(expected));
++	fd = ksu_setup_preinit_file(&scratch, argv);
++	if (fd < 0) {
++		putname(scratch);
++		return NULL;
++	}
++
++	snprintf(expected, sizeof(expected), "/proc/self/fd/%d", fd);
++	if (strcmp(scratch->name, expected)) {
++		/* A successful upstream setup transfers a live runner fd to us. */
++		bakasu_preinit_close(&fd);
++		putname(scratch);
++		pr_warn("BakaSU: unexpected preinit filename, booting init directly\n");
++		return NULL;
++	}
++
++	*runner_fd = fd;
++	return scratch;
++}
++
++#endif
+diff --git a/fs/exec.c b/fs/exec.c
+index 2b8cc2167edc1ebf7757368ab869acd4381e5239..e671a477532c2902413f316d9db7a7f509a188ef 100644
+--- a/fs/exec.c
++++ b/fs/exec.c
+@@ -62,6 +62,9 @@
+ #include <linux/oom.h>
+ #include <linux/compat.h>
+ #include <linux/vmalloc.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs_def.h>
++#endif
+ #include <linux/task_integrity.h>
+ 
+ #include <linux/uaccess.h>
+@@ -1902,6 +1905,17 @@ static int exec_binprm(struct linux_binprm *bprm)
+ /*
+  * sys_execve() executes a new program.
+  */
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_su_compat_enabled;
++extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;
++extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
++			void *envp, int *flags);
++extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv,
++				void *envp, int *flags);
++extern int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv,
++			void *envp, int *flags, int *retval);
++#include "bakasu_preinit.h"
++#endif
+ static int __do_execve_file(int fd, struct filename *filename,
+ 			    struct user_arg_ptr argv,
+ 			    struct user_arg_ptr envp,
+@@ -1912,8 +1926,46 @@ static int __do_execve_file(int fd, struct filename *filename,
+ 	struct files_struct *displaced;
+ 	int retval;
+ 
++#ifdef CONFIG_KSU_SUSFS
++	bool is_su_session = false;
++	struct filename *preinit_filename = NULL;
++	struct user_arg_ptr preinit_argv, preinit_envp;
++	int preinit_fd = -1, preinit_exec_fd = 0, preinit_exec_flags = 0;
++	bool preinit_committed = false;
++#endif // #ifdef CONFIG_KSU_SUSFS
++
+ 	if (IS_ERR(filename))
+ 		return PTR_ERR(filename);
++#ifdef CONFIG_KSU_SUSFS
++	if (!file && filename && current->pid == 1) {
++		struct filename *runner;
++
++		runner = bakasu_preinit_prepare(filename, &argv, &preinit_fd);
++		if (runner) {
++			preinit_filename = filename;
++			filename = runner;
++			preinit_argv = argv;
++			preinit_envp = envp;
++			preinit_exec_fd = fd;
++			preinit_exec_flags = flags;
++		}
++	}
++retry_exec:
++#endif
++	pathbuf = NULL;
++	bprm = NULL;
++	displaced = NULL;
++#ifdef CONFIG_KSU_SUSFS
++	if (!filename || likely(susfs_is_current_proc_no_su()))
++		goto orig_flow;
++	if (static_branch_likely(&ksu_su_compat_enabled)) {
++		if (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted))
++			is_su_session = !ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
++		else
++			is_su_session = !ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);
++	}
++orig_flow:
++#endif
+ 
+ 	/*
+ 	 * We move the actual failure in case of RLIMIT_NPROC excess from
+@@ -2028,9 +2080,19 @@ static int __do_execve_file(int fd, struct filename *filename,
+ 	}
+ 
+ 	retval = exec_binprm(bprm);
++#ifdef CONFIG_KSU_SUSFS
++	/* flush_old_exec() has replaced the old mm: retry is no longer safe. */
++	if (preinit_filename && retval < 0 && !bprm->mm)
++		preinit_committed = true;
++#endif
+ 	if (retval < 0)
+ 		goto out;
+ 
++#ifdef CONFIG_KSU_SUSFS
++	if (unlikely(is_su_session))
++		(void)ksu_handle_post_execveat_sucompat(&fd, &filename, &argv, &envp, &flags, &retval);
++#endif // #ifdef CONFIG_KSU_SUSFS
++
+ 	/* execve succeeded */
+ 	current->fs->in_exec = 0;
+ 	current->in_execve = 0;
+@@ -2041,6 +2103,10 @@ static int __do_execve_file(int fd, struct filename *filename,
+ 	kfree(pathbuf);
+ 	if (filename)
+ 		putname(filename);
++#ifdef CONFIG_KSU_SUSFS
++	if (preinit_filename)
++		putname(preinit_filename);
++#endif
+ 	if (displaced)
+ 		put_files_struct(displaced);
+ 	return retval;
+@@ -2055,6 +2121,7 @@ out_unmark:
+ 	current->fs->in_exec = 0;
+ 	current->in_execve = 0;
+ 
++
+ out_free:
+ 	free_bprm(bprm);
+ 	kfree(pathbuf);
+@@ -2063,36 +2130,36 @@ out_files:
+ 	if (displaced)
+ 		reset_files_struct(displaced);
+ out_ret:
++#ifdef CONFIG_KSU_SUSFS
++	if (preinit_filename) {
++		/* reset_files_struct() must restore the table owning the fd first. */
++		bakasu_preinit_close(&preinit_fd);
++		putname(filename);
++		filename = preinit_filename;
++		preinit_filename = NULL;
++		if (!preinit_committed && !fatal_signal_pending(current)) {
++			pr_warn("KernelSU: preinit exec failed (%d), retrying init\n", retval);
++			fd = preinit_exec_fd;
++			flags = preinit_exec_flags;
++			argv = preinit_argv;
++			envp = preinit_envp;
++			file = NULL;
++			is_su_session = false;
++			goto retry_exec;
++		}
++	}
++#endif
+ 	if (filename)
+ 		putname(filename);
+ 	return retval;
+ }
+ 
+-#ifdef CONFIG_KSU_MANUAL_HOOK
+-__attribute__((hot))
+-extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
+-				void *argv, void *envp, int *flags);
+-__attribute__((hot))
+-extern int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr,
+-				void *argv, void *envp, int *flags, int *retval);
+-#endif
+ static int do_execveat_common(int fd, struct filename *filename,
+ 			      struct user_arg_ptr argv,
+ 			      struct user_arg_ptr envp,
+ 			      int flags)
+ {
+-#ifdef CONFIG_KSU_MANUAL_HOOK
+-	int retval;
+-	ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
+-	
+-	retval = __do_execve_file(fd, filename, argv, envp, flags, NULL);
+-	
+-	ksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);
+-	
+-	return retval;
+-#else
+ 	return __do_execve_file(fd, filename, argv, envp, flags, NULL);
+-#endif
+ }
+ 
+ int do_execve_file(struct file *file, void *__argv, void *__envp)
+@@ -2102,7 +2169,6 @@ int do_execve_file(struct file *file, void *__argv, void *__envp)
+ 
+ 	return __do_execve_file(AT_FDCWD, NULL, argv, envp, 0, file);
+ }
+-
+ int do_execve(struct filename *filename,
+ 	const char __user *const __user *__argv,
+ 	const char __user *const __user *__envp)
+diff --git a/fs/open.c b/fs/open.c
+index 5d562e5a4272022ffe1527c3e42c57df33535d44..4dc4d73d677794c57f10ae4d1e53c2033fbd0346 100644
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -31,6 +31,9 @@
+ #include <linux/ima.h>
+ #include <linux/dnotify.h>
+ #include <linux/compat.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs_def.h>
++#endif
+ 
+ #include "internal.h"
+ 
+@@ -353,16 +356,19 @@ SYSCALL_DEFINE4(fallocate, int, fd, int, mode, loff_t, offset, loff_t, len)
+ 	}
+ 	return error;
+ }
+-#ifdef CONFIG_KSU_MANUAL_HOOK
+-__attribute__((hot)) 
+-extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,
+-				int *mode, int *flags);
+-#endif
+ /*
+  * access() needs to use the real uid/gid, not the effective uid/gid.
+  * We do this by temporarily clearing all FS-related capabilities and
+  * switching the fsuid/fsgid around to the real ones.
+  */
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_su_compat_enabled;
++extern bool __ksu_is_allow_uid_for_current(uid_t uid);
++extern int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode,
++             int *flags);
++extern int filename_lookup(int dfd, struct filename *name, unsigned flags,
++				struct path *path, struct path *root);
++#endif
+ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+ {
+ 	const struct cred *old_cred;
+@@ -372,9 +378,10 @@ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+ 	struct vfsmount *mnt;
+ 	int res;
+ 	unsigned int lookup_flags = LOOKUP_FOLLOW;
+-#ifdef CONFIG_KSU_MANUAL_HOOK
+-	ksu_handle_faccessat(&dfd, &filename, &mode, NULL);
++#ifdef CONFIG_KSU_SUSFS
++	struct filename *fname = NULL;
+ #endif
++
+ 	if (mode & ~S_IRWXO)	/* where's F_OK, X_OK, W_OK, R_OK? */
+ 		return -EINVAL;
+ 
+@@ -416,7 +423,23 @@ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+ 
+ 	old_cred = override_creds(override_cred);
+ retry:
++#ifdef CONFIG_KSU_SUSFS
++	fname = getname_flags(filename, lookup_flags, NULL);
++
++	if (likely(susfs_is_current_proc_no_su()))
++		goto orig_flow;
++
++	if (static_branch_likely(&ksu_su_compat_enabled)) {
++		if (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
++			ksu_handle_faccessat(&dfd, &fname, &mode, NULL);
++	}
++
++orig_flow:
++	res = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
++	// no putname(fname) here as filename_lookup() has it done for us already;
++#else
+ 	res = user_path_at(dfd, filename, lookup_flags, &path);
++#endif
+ 	if (res)
+ 		goto out;
+ 
+diff --git a/fs/read_write.c b/fs/read_write.c
+index 82ecadc17a28012553eab2755e552af19609a491..251a5ef22b8b4c20d1c9289cdd43b9a07e92eefa 100644
+--- a/fs/read_write.c
++++ b/fs/read_write.c
+@@ -589,11 +589,20 @@ static inline void file_pos_write(struct file *file, loff_t pos)
+ 		file->f_pos = pos;
+ }
+ 
++#ifdef CONFIG_KSU
++#include <linux/susfs_ksu.h>
++extern struct static_key_true ksu_is_init_rc_hook_enabled;
++#endif
+ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+ {
+ 	struct fd f = fdget_pos(fd);
+ 	ssize_t ret = -EBADF;
+ 
++
++#ifdef CONFIG_KSU
++	if (static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
++		ksu_handle_sys_read(fd, &buf, &count);
++#endif
+ 	if (f.file) {
+ 		loff_t pos = file_pos_read(f.file);
+ 		ret = vfs_read(f.file, buf, count, &pos);
+@@ -653,7 +662,7 @@ SYSCALL_DEFINE4(pwrite64, unsigned int, fd, const char __user *, buf,
+ 	f = fdget(fd);
+ 	if (f.file) {
+ 		ret = -ESPIPE;
+-		if (f.file->f_mode & FMODE_PWRITE)  
++		if (f.file->f_mode & FMODE_PWRITE)
+ 			ret = vfs_write(f.file, buf, count, &pos);
+ 		fdput(f);
+ 	}
+diff --git a/fs/stat.c b/fs/stat.c
+index e1745580dbe65f31509153b6ac2a999e52c3631f..0de8bffdb55ccaefd83e8bd372c334b0d26fd26c 100644
+--- a/fs/stat.c
++++ b/fs/stat.c
+@@ -25,6 +25,14 @@
+ #include "mount.h"
+ #endif
+ 
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_is_init_rc_hook_enabled;
++extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);
++extern struct static_key_true ksu_su_compat_enabled;
++extern bool __ksu_is_allow_uid_for_current(uid_t uid);
++extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);
++#endif
++
+ #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+ extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
+ extern void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode, struct kstat *stat, u32 result_mask);
+@@ -171,6 +179,11 @@ int vfs_statx_fd(unsigned int fd, struct kstat *stat,
+ 	if (f.file) {
+ 		error = vfs_getattr(&f.file->f_path, stat,
+ 				    request_mask, query_flags);
++#ifdef CONFIG_KSU_SUSFS
++		if (!error && static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
++			ksu_handle_vfs_fstat(fd, &stat->size);
++#endif // #ifdef CONFIG_KSU_SUSFS
++
+ 		fdput(f);
+ 	}
+ 	return error;
+@@ -198,6 +211,12 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
+ 	struct path path;
+ 	int error = -EINVAL;
+ 	unsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;
++#ifdef CONFIG_KSU_SUSFS
++	struct filename *fname = NULL;
++	extern int filename_lookup(int dfd, struct filename *name, unsigned flags,
++					struct path *path, struct path *root);
++#endif
++
+ 
+ 	if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |
+ 		       AT_EMPTY_PATH | KSTAT_QUERY_FLAGS)) != 0)
+@@ -211,7 +230,23 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
+ 		lookup_flags |= LOOKUP_EMPTY;
+ 
+ retry:
++#ifdef CONFIG_KSU_SUSFS
++	fname = getname_flags(filename, lookup_flags, NULL);
++
++	if (likely(susfs_is_current_proc_no_su()))
++		goto orig_flow;
++
++	if (static_branch_likely(&ksu_su_compat_enabled)) {
++		if (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
++			ksu_handle_stat(&dfd, &fname, &flags);
++	}
++
++orig_flow:
++	error = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
++	// no putname(fname) here as filename_lookup() has it done for us already;
++#else
+ 	error = user_path_at(dfd, filename, lookup_flags, &path);
++#endif
+ 	if (error)
+ 		goto out;
+ 
+@@ -381,34 +416,18 @@ SYSCALL_DEFINE2(newlstat, const char __user *, filename,
+ 
+ 	return cp_new_stat(&stat, statbuf);
+ }
+-
+-#ifdef CONFIG_KSU_MANUAL_HOOK
+-__attribute__((hot)) 
+-extern int ksu_handle_stat(int *dfd, const char __user **filename_user,
+-				int *flags);
+-
+-extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);
+-#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)
+-extern void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr); // optional
+-#endif
+-#endif
+-
+ #if !defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_SYS_NEWFSTATAT)
+ SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
+ 		struct stat __user *, statbuf, int, flag)
+ {
+ 	struct kstat stat;
+ 	int error;
+-#ifdef CONFIG_KSU_MANUAL_HOOK
+-	ksu_handle_stat(&dfd, &filename, &flag);
+-#endif
+ 	error = vfs_fstatat(dfd, filename, &stat, flag);
+ 	if (error)
+ 		return error;
+ 	return cp_new_stat(&stat, statbuf);
+ }
+ #endif
+-
+ SYSCALL_DEFINE2(newfstat, unsigned int, fd, struct stat __user *, statbuf)
+ {
+ 	struct kstat stat;
+@@ -416,11 +435,6 @@ SYSCALL_DEFINE2(newfstat, unsigned int, fd, struct stat __user *, statbuf)
+ 
+ 	if (!error)
+ 		error = cp_new_stat(&stat, statbuf);
+-
+-#ifdef CONFIG_KSU_MANUAL_HOOK
+-	ksu_handle_newfstat_ret(&fd, &statbuf);
+-#endif
+-
+ 	return error;
+ }
+ 
+@@ -540,11 +554,6 @@ SYSCALL_DEFINE2(fstat64, unsigned long, fd, struct stat64 __user *, statbuf)
+ 
+ 	if (!error)
+ 		error = cp_new_stat64(&stat, statbuf);
+-
+-#ifdef CONFIG_KSU_MANUAL_HOOK // for 32-bit
+-	ksu_handle_fstat64_ret(&fd, &statbuf);
+-#endif
+-
+ 	return error;
+ }
+ 
+@@ -553,9 +562,6 @@ SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,
+ {
+ 	struct kstat stat;
+ 	int error;
+-#ifdef CONFIG_KSU_MANUAL_HOOK // 32-bit su
+-	ksu_handle_stat(&dfd, &filename, &flag); 
+-#endif
+ 	error = vfs_fstatat(dfd, filename, &stat, flag);
+ 	if (error)
+ 		return error;
+@@ -711,11 +717,6 @@ COMPAT_SYSCALL_DEFINE2(newfstat, unsigned int, fd,
+ 
+ 	if (!error)
+ 		error = cp_compat_stat(&stat, statbuf);
+-
+-#ifdef CONFIG_KSU_MANUAL_HOOK
+-	ksu_handle_newfstat_ret(&fd, &statbuf);
+-#endif
+-
+ 	return error;
+ }
+ #endif
+diff --git a/include/linux/susfs_ksu.h b/include/linux/susfs_ksu.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..da70d7c26c4504211bd3f0c2b39193431bc90ff9
+--- /dev/null
++++ b/include/linux/susfs_ksu.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_SUSFS_KSU_H
++#define _LINUX_SUSFS_KSU_H
++
++#include <linux/types.h>
++
++struct cred;
++struct file;
++struct page;
++
++/* Native BakaSU APIs; keep the submodule's sources unmodified. */
++#ifdef CONFIG_KSU
++int ksu_handle_sys_read(unsigned int fd, char __user **buf, size_t *count);
++#endif
++
++#ifdef CONFIG_KSU_SUSFS
++#define SUSFS_KSU_INSTALL_MAGIC1 0xDEADBEEF
++extern struct cred *ksu_cred;
++bool susfs_is_current_ksu_domain(void);
++int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
++			  void __user **arg);
++
++/*
++ * SELinux hide: BakaSU hooks selinuxfs and setprocattr itself on 4.14
++ * (its "auto" mode), so the kernel has no SELinux hide hooks of its own.
++ */
++#endif
++#endif
+diff --git a/kernel/reboot.c b/kernel/reboot.c
+index bb28dc9085d4c3bdfedf5b0cc3c4c232a4bf94b2..fd1131e1238f096a6e4886737d697b570623c2d5 100644
+--- a/kernel/reboot.c
++++ b/kernel/reboot.c
+@@ -282,18 +282,25 @@ static DEFINE_MUTEX(reboot_mutex);
+  *
+  * reboot doesn't sync: do that yourself before calling this.
+  */
+-#ifdef CONFIG_KSU_MANUAL_HOOK
+-extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs.h>
++#include <linux/susfs_ksu.h>
+ #endif
++
+ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
+ 		void __user *, arg)
+ {
+ 	struct pid_namespace *pid_ns = task_active_pid_ns(current);
+ 	char buffer[256];
+ 	int ret = 0;
+-#ifdef CONFIG_KSU_MANUAL_HOOK
+-	ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
++#ifdef CONFIG_KSU_SUSFS
++	/* SUSFS inline hook: KernelSU and SUSFS commands (BakaSU handles them all,
++	 * including the priority UID filter). */
++	if (system_state == SYSTEM_RUNNING &&
++	    (u32)magic1 == SUSFS_KSU_INSTALL_MAGIC1)
++		return ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
+ #endif
++
+ 	/* We only trust the superuser with rebooting the system. */
+ 	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
+ 		return -EPERM;
+diff --git a/kernel/sys.c b/kernel/sys.c
+index a65164c8a12a00fdd2ed7a99ad26580ea955d66c..3f9a178ee546aa070847e6389ffe9593a6dd915e 100644
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -610,6 +610,10 @@ error:
+  * This function implements a generic ability to update ruid, euid,
+  * and suid.  This allows you to implement the 4.4 compatible seteuid().
+  */
++#ifdef CONFIG_KSU
++extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);
++#endif
++
+ SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)
+ {
+ 	struct user_namespace *ns = current_user_ns();
+@@ -668,6 +672,11 @@ SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)
+ 	if (retval < 0)
+ 		goto error;
+ 
++#ifdef CONFIG_KSU_SUSFS
++	retval = ksu_handle_setresuid(ruid, euid, suid);
++	if (retval)
++		goto error;
++#endif
+ 	return commit_creds(new);
+ 
+ error:
+diff --git a/scripts/Makefile.build b/scripts/Makefile.build
+index 3640429e9317cb8c4e231bba1aede8937a545449..f5bd9eebb1ff20162ed8cb7f3811081a0d4dbfac 100644
+--- a/scripts/Makefile.build
++++ b/scripts/Makefile.build
+@@ -44,6 +44,13 @@ kbuild-dir := $(if $(filter /%,$(src)),$(src),$(srctree)/$(src))
+ kbuild-file := $(if $(wildcard $(kbuild-dir)/Kbuild),$(kbuild-dir)/Kbuild,$(kbuild-dir)/Makefile)
+ include $(kbuild-file)
+ 
++# Keep BakaSU's upstream sources unchanged; adapt only this built-in SUSFS build.
++ifeq ($(CONFIG_KSU_SUSFS),y)
++ifeq ($(obj),drivers/kernelsu)
++include $(srctree)/scripts/bakasu_preinit.mk
++endif
++endif
++
+ # If the save-* variables changed error out
+ ifeq ($(KBUILD_NOPEDANTIC),)
+         ifneq ("$(save-cflags)","$(CFLAGS)")
+diff --git a/scripts/bakasu_preinit.mk b/scripts/bakasu_preinit.mk
+new file mode 100644
+index 0000000000000000000000000000000000000000..90d8760afda423f64bc25de106a1b848716222a3
+--- /dev/null
++++ b/scripts/bakasu_preinit.mk
+@@ -0,0 +1,11 @@
++# SPDX-License-Identifier: GPL-2.0
++# Loaded after upstream Kbuild, only for drivers/kernelsu with SUSFS enabled.
++ifeq ($(filter preinit/preinit.o preinit/blob.o,$(kernelsu-objs)),preinit/preinit.o preinit/blob.o)
++ifeq ($(strip $(KSU_SYSCALL_NO_TARGET)),)
++$(error BakaSU preinit requires the upstream syscall header generator)
++endif
++# Upstream registers this object after its generic generated-header dependencies.
++$(obj)/preinit/preinit.o: $(KSU_SYSCALL_NO_TARGET)
++else
++$(error BakaSU preinit is required; install target UAPI headers before building)
++endif
+diff --git a/scripts/prepare_bakasu.sh b/scripts/prepare_bakasu.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..87ecdec86c62ab5bcf04744edbdc9b36133eb078
+--- /dev/null
++++ b/scripts/prepare_bakasu.sh
+@@ -0,0 +1,119 @@
++#!/bin/sh
++# Validate the unmodified upstream submodule and the parent-kernel integration.
++set -eu
++
++ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
++KSU="$ROOT/KernelSU"
++
++case "${1:---check}" in
++  --check) ;;
++  *) echo "Usage: $0 [--check]" >&2; exit 2 ;;
++esac
++
++git -C "$KSU" rev-parse --verify HEAD >/dev/null
++source_status=$(git -C "$KSU" status --porcelain --untracked-files=normal)
++if [ -n "$source_status" ]; then
++  echo "BakaSU must match its upstream commit; preserve local edits before building" >&2
++  exit 1
++fi
++
++# Check the API used by fs/bakasu_preinit.h before accepting an update. A full
++# clean build is still required to validate a new upstream implementation.
++grep -q 'int ksu_setup_preinit_file(struct filename \*\*filename_ptr, struct user_arg_ptr \*argv_user)' \
++  "$KSU/kernel/preinit/preinit.c" || {
++  echo "BakaSU SUSFS preinit setup API changed; review the kernel adapter" >&2
++  exit 1
++}
++grep -q 'KSU_SYSCALL_NO_TARGET :=' \
++  "$KSU/kernel/tools/code_generation/syscall_no/syscall_no.mk" || {
++  echo "BakaSU syscall generator changed; review the kernel build dependency" >&2
++  exit 1
++}
++test -s "$KSU/kernel/preinit/runner/runner.c"
++test -s "$KSU/kernel/tools/code_generation/preinit_runner/preinit_runner.mk"
++
++# BakaSU from 16 Nov 2026 hides its SELinux domain itself on 4.14 ("auto"
++# mode). The parent must not publish the old manual-hook API, otherwise
++# BakaSU's compat detection selects the manual mode and disables auto hiding.
++if grep -q 'susfs_selinux_setprocattr\|ksu_selinux_hide_running' \
++  "$ROOT/security/selinux/hooks.c"; then
++  echo "Parent still has the manual SELinux setprocattr hook" >&2
++  exit 1
++fi
++for hook in my_write_context my_write_access fake_status_initialize_key \
++            ksu_selinux_hide_running fake_status initialize_fake_status; do
++  if grep -q "$hook" "$ROOT/security/selinux/selinuxfs.c"; then
++    echo "Parent still has the manual SELinux hook '$hook'" >&2
++    exit 1
++  fi
++done
++if grep -q 'my_setprocattr\|my_write_context\|my_write_access\|initialize_fake_status\|ksu_selinux_hide_running' \
++  "$ROOT/include/linux/susfs_ksu.h"; then
++  echo "Parent still declares the manual SELinux hook API" >&2
++  exit 1
++fi
++
++# BakaSU's auto SELinux hide requires the SUSFS v2.4.0 exports.
++test -s "$KSU/kernel/feature/selinux_hide/selinux_hide_auto.c"
++for api in susfs_add_sus_type susfs_add_sus_avd_allowed_by_type; do
++  grep -q "$api" "$KSU/kernel/selinux/sepolicy.c" || {
++    echo "BakaSU auto SELinux hide does not use '$api'; review the kernel core" >&2
++    exit 1
++  }
++  grep -q "$api" "$ROOT/fs/susfs.c" || {
++    echo "SUSFS core does not export '$api' required by BakaSU" >&2
++    exit 1
++  }
++done
++
++# BakaSU dispatches the SUSFS commands natively; the parent must not intercept
++# the priority UID filter in the reboot syscall anymore.
++for cmd in CMD_SUSFS_SET_PRIORITY_UID_FILTER CMD_SUSFS_SET_SUS_PATH_UID_FILTER; do
++  grep -q "$cmd" "$KSU/kernel/supercall/dispatch.c" || {
++    echo "BakaSU does not dispatch '$cmd'; review the SUSFS core" >&2
++    exit 1
++  }
++done
++for parser in susfs_parse_priority_app_strings susfs_parse_sus_path_app_strings; do
++  grep -q "$parser" "$KSU/kernel/manager/throne_tracker.c" || {
++    echo "BakaSU does not call '$parser'; review the SUSFS package tracker" >&2
++    exit 1
++  }
++  grep -q "$parser" "$ROOT/fs/susfs.c" || {
++    echo "SUSFS core does not provide '$parser' required by BakaSU" >&2
++    exit 1
++  }
++done
++grep -q 'CMD_SUSFS_SET_PRIORITY_UID_FILTER' "$ROOT/kernel/reboot.c" && {
++  echo "Parent still intercepts CMD_SUSFS_SET_PRIORITY_UID_FILTER" >&2
++  exit 1
++}
++
++# The v2.4.0 core includes the priority filter; the old parent copy must be gone.
++test ! -e "$ROOT/fs/susfs_priority.c"
++if grep -q 'susfs_priority\.o' "$ROOT/fs/Makefile"; then
++  echo "fs/Makefile still builds the removed susfs_priority.o" >&2
++  exit 1
++fi
++grep -q 'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER' "$ROOT/kernel/sys.c"
++grep -q 'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER' "$ROOT/block/ioprio.c"
++grep -q '^CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y$' \
++  "$ROOT/arch/arm64/configs/a32_slamzdank_defconfig"
++grep -q 'susfs_set_priority_uid_filter' "$ROOT/fs/susfs.c"
++grep -q 'susfs_set_sus_path_uid_filter' "$ROOT/fs/susfs.c"
++
++# 4.14.357 has the 4-argument kernel_read(); the core falls back to the old
++# signature unless the build passes SUSFS_KERNEL_READ_NEW.
++grep -q 'SUSFS_KERNEL_READ_NEW' "$ROOT/fs/Makefile"
++grep -q 'SUSFS_KERNEL_READ_NEW' "$ROOT/fs/susfs.c"
++grep -q 'SUSFS_VERSION "v2.4.0"' "$ROOT/include/linux/susfs.h"
++
++test -s "$KSU/kernel/preinit/runner/runner.c"
++grep -q 'int ksu_handle_sys_read(unsigned int fd, char __user \*\*buf_ptr, size_t \*count_ptr)' \
++  "$KSU/kernel/runtime/ksud_integration.c"
++grep -q 'KSU_INSTALL_MAGIC1, 0xDEADBEEF' "$KSU/kernel/include/uapi/supercall.h"
++
++printf 'BakaSU upstream: %s\n' "$(git -C "$KSU" rev-parse HEAD)"
++printf 'BakaSU worktree: clean\n'
++printf 'BakaSU integration: parent-kernel preinit, auto SELinux hide, native SUSFS command dispatch; no submodule patches\n'
++printf 'SUSFS core: v2.4.0 (JackA1ltman 4.14 port), priority and sus_path UID filters\n'

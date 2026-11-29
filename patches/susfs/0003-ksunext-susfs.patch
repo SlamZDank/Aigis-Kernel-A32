@@ -1,0 +1,362 @@
+Subject: [PATCH] Connect KernelSU-Next legacy to the A32 SUSFS v2.4.0 core
+
+Apply in the KernelSU-Next checkout (base: e5f5ec998de8). Keep its
+existing manual hooks and LSM, and adapt SUSFS initialization, UID tracking
+and the root-only command dispatch to the shared A32 port.
+
+diff --git a/kernel/Kconfig b/kernel/Kconfig
+index 946966dc33edb766e3794781d65a4c0990fdf327..1de5fae13363eaaa714074513395b602fa811f77 100644
+--- a/kernel/Kconfig
++++ b/kernel/Kconfig
+@@ -72,4 +72,101 @@ config KSU_SYSCALL_TABLE_HOOK
+ 
+ endchoice
+ 
++config KSU_SUSFS
++	bool "SUSFS support"
++	depends on KSU=y && KSU_MANUAL_HOOK && THREAD_INFO_IN_TASK && 64BIT
++	help
++	  Enable the parent kernel's non-GKI SUSFS integration.
++
++endmenu
++
++menu "KernelSU - SUSFS"
++	depends on KSU_SUSFS
++
++config KSU_SUSFS_SUS_PATH
++    bool "Enable to hide suspicious path"
++    depends on KSU_SUSFS
++    default y
++    help
++        - Allow hiding the user-defined path and all its sub-paths from various system calls.
++        - Use "add_sus_path_loop" instead of "add_sus_path" if the user-defined path is frequently modified.
++        - Use with caution, as it may cause performance loss and be vulnerable to side-channel attacks.
++          just disable this feature if it doesn't work for you or you don't need it at all.
++        - Effective only on zygote spawned user app process with uid >= 10000.
++
++config KSU_SUSFS_SUS_MOUNT
++    bool "Enable to hide suspicious mounts"
++    depends on KSU_SUSFS
++    default y
++    help
++        - Automatically assign fake mnt_id and fake mnt_group_id for mounts mounted by ksu process until /sdcard is decrypted, this is to evade from mnt_id/mnt_group_id gap detections.
++        - Allow hiding all sus mounts from /proc/self/[mounts|mountinfo|mountstat] for non-su processes.
++
++config KSU_SUSFS_SUS_KSTAT
++    bool "Enable to spoof suspicious kstat"
++    depends on KSU_SUSFS
++    default y
++    help
++        - Allow spoofing the kstat of user-defined file/directory.
++        - Effective only on zygote spawned user app process with uid >= 10000.
++
++config KSU_SUSFS_SPOOF_UNAME
++    bool "Enable to spoof uname"
++    depends on KSU_SUSFS
++    default y
++    help
++        - Allow spoofing the string returned by uname syscall to user-defined string.
++        - Effective on all processes.
++
++config KSU_SUSFS_ENABLE_LOG
++    bool "Enable logging susfs log to kernel"
++    depends on KSU_SUSFS
++    default y
++    help
++        - Allow logging susfs log to kernel, uncheck it to completely disable all susfs log.
++
++config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
++    bool "Enable to automatically hide ksu and susfs symbols from /proc/kallsyms"
++    depends on KSU_SUSFS
++    default y
++    help
++        - Automatically hide ksu and susfs symbols from '/proc/kallsyms'.
++        - Effective on all processes.
++
++config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
++    bool "Enable to spoof /proc/bootconfig (gki) or /proc/cmdline (non-gki)"
++    depends on KSU_SUSFS
++    default y
++    help
++        - Spoof the output of /proc/bootconfig (gki) or /proc/cmdline (non-gki) with a user-defined file.
++        - Effective on all processes.
++
++config KSU_SUSFS_OPEN_REDIRECT
++    bool "Enable to redirect a path to be opened with another path (experimental)"
++    depends on KSU_SUSFS
++    default y
++    help
++        - Allow redirecting a target path to be opened with another user-defined path.
++        - Please be reminded that process with open access to the target and redirected path can be detected.
++        - Effective only on processes with uid < 2000.
++
++config KSU_SUSFS_SUS_MAP
++    bool "Enable hiding some mmapped real files from different proc maps interfaces"
++    depends on KSU_SUSFS
++    default y
++    help
++        - Allow hiding mmapped real files from /proc/<pid>/[maps|smaps|smaps_rollup|map_files|mem|pagemap]
++        - It does NOT support hiding anon memory.
++        - It does NOT hide any inline hooks or PLT hooks caused by the injected library itself.
++        - It may not be able to evade detections by apps that implement a good injection detection.
++        - Effective only on zygote spawned umounted user app process >= 10000.
++
++config KSU_SUSFS_PRIORITY_UID_FILTER
++    bool "Enable SUSFS priority UID filter"
++    depends on KSU_SUSFS
++    default y
++    help
++        Hide configured application UIDs from getpriority, setpriority,
++        ioprio_get, and ioprio_set for unprivileged app processes.
++
+ endmenu
+diff --git a/kernel/core/init.c b/kernel/core/init.c
+index e6562de1701d8431579167994fdf8350e4feef3d..293c122a32314b91a8bbc1a217feb8c6a3c1dcce 100644
+--- a/kernel/core/init.c
++++ b/kernel/core/init.c
+@@ -5,6 +5,9 @@
+ #include <linux/rcupdate.h>
+ #include <linux/sched.h>
+ #include <linux/workqueue.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs.h>
++#endif
+ 
+ #include "preinit/preinit.h"
+ #include "policy/allowlist.h"
+@@ -146,6 +149,10 @@ int __init kernelsu_init(void)
+ 
+ 	ksu_lsm_hook_init();
+ 
++#ifdef CONFIG_KSU_SUSFS
++	susfs_init();
++#endif
++
+ 	ksu_selinux_hide_init();
+ 
+ 	ksu_supercalls_init();
+diff --git a/kernel/feature/kernel_umount.c b/kernel/feature/kernel_umount.c
+index 275dde8d0a9a9131986c56411428e07b59bb9df3..a4a10aba9d6b6c09b7751c47be2c77624deb07e6 100644
+--- a/kernel/feature/kernel_umount.c
++++ b/kernel/feature/kernel_umount.c
+@@ -9,6 +9,10 @@
+ #include <linux/path.h>
+ #include <linux/printk.h>
+ #include <linux/types.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs_def.h>
++extern struct work_struct susfs_extra_works;
++#endif
+ #ifndef KSU_HAS_PATH_UMOUNT
+ #include <linux/syscalls.h>
+ #endif
+@@ -121,15 +125,6 @@ int ksu_handle_umount(uid_t old_uid, uid_t new_uid)
+ {
+ 	struct umount_tw *tw;
+ 
+-	// if there isn't any module mounted, just ignore it!
+-	if (!ksu_module_mounted) {
+-		return 0;
+-	}
+-
+-	if (!ksu_kernel_umount_enabled) {
+-		return 0;
+-	}
+-
+ 	if (!ksu_cred) {
+ 		return 0;
+ 	}
+@@ -158,6 +153,14 @@ int ksu_handle_umount(uid_t old_uid, uid_t new_uid)
+ 		pr_info("handle umount ignore non zygote child: %d\n", current->pid);
+ 		return 0;
+ 	}
++#ifdef CONFIG_KSU_SUSFS
++	susfs_set_current_proc_umounted();
++	susfs_set_current_proc_no_su();
++	schedule_work(&susfs_extra_works);
++#endif
++	if (!ksu_module_mounted || !ksu_kernel_umount_enabled)
++		return 0;
++
+ 	// umount the target mnt
+ 	pr_info("handle umount for uid: %d, pid: %d\n", new_uid, current->pid);
+ 
+diff --git a/kernel/manager/pkg_observer.c b/kernel/manager/pkg_observer.c
+index ac385a49fd3497650e1cc2bb1560523578d286d9..52f2e5003a5c3b74396cc98c0f332fde8eb7c378 100644
+--- a/kernel/manager/pkg_observer.c
++++ b/kernel/manager/pkg_observer.c
+@@ -8,6 +8,9 @@
+ #include <linux/sched.h>
+ #include <linux/task_work.h>
+ #include <linux/version.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs.h>
++#endif
+ #include "klog.h" // IWYU pragma: keep
+ #include "throne_tracker.h"
+ #include "runtime/ksud_boot.h"
+@@ -42,6 +45,10 @@ static void ksu_track_throne_tw_func(struct callback_head *cb)
+ 	if (current->flags & PF_EXITING)
+ 		return;
+ 	track_throne(false);
++#ifdef CONFIG_KSU_SUSFS
++	susfs_parse_priority_app_strings();
++	susfs_parse_sus_path_app_strings();
++#endif
+ }
+ 
+ static void ksu_defer_track_throne(void)
+diff --git a/kernel/runtime/boot_event.c b/kernel/runtime/boot_event.c
+index ee7c88a272df7c4b17929a4e0f517e16325c0ac4..8e37d1ba4c98f018f94ca24db603e7a622e8eeb7 100644
+--- a/kernel/runtime/boot_event.c
++++ b/kernel/runtime/boot_event.c
+@@ -3,6 +3,9 @@
+ #include <linux/namei.h>
+ #include <linux/printk.h>
+ #include <linux/workqueue.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs.h>
++#endif
+ 
+ #include "feature/selinux_hide.h"
+ 
+@@ -109,5 +112,8 @@ void on_boot_completed(void)
+     ksu_boot_completed = true;
+     pr_info("on_boot_completed!\n");
+     track_throne(true);
++#ifdef CONFIG_KSU_SUSFS
++    susfs_start_sdcard_monitor_fn();
++#endif
+     ksu_avc_spoof_late_init();
+ }
+diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
+index 258ca8196e62db10ba49533a29b65d68763b779c..d93404f11ba0fccb7c2c05debaca6eecded1579d 100644
+--- a/kernel/selinux/selinux.c
++++ b/kernel/selinux/selinux.c
+@@ -255,6 +255,13 @@ bool is_ksu_domain(void)
+     return is_task_ksu_domain(current_cred());
+ }
+ 
++#ifdef CONFIG_KSU_SUSFS
++bool susfs_is_current_ksu_domain(void)
++{
++    return is_ksu_domain();
++}
++#endif
++
+ bool is_zygote(const struct cred *cred)
+ {
+     return is_sid_match(cred, cached_zygote_sid, ZYGOTE_CONTEXT);
+diff --git a/kernel/supercall/supercall.c b/kernel/supercall/supercall.c
+index 9c7ac7bb85316cdb184960d6cb679ea07dc1b998..4fcc444f96faa2599926eaada6be6fe4f3e4fb2e 100644
+--- a/kernel/supercall/supercall.c
++++ b/kernel/supercall/supercall.c
+@@ -11,6 +11,9 @@
+ #include <linux/uaccess.h>
+ #include <linux/version.h>
+ #include <linux/utsname.h> // utsname() and uts_sem
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs.h>
++#endif
+ 
+ #include "uapi/supercall.h"
+ #include "supercall/internal.h"
+@@ -120,12 +123,98 @@ static void ksu_install_fd_tw_func(struct callback_head *cb)
+     kfree(tw);
+ }
+ 
++#ifdef CONFIG_KSU_SUSFS
++static int ksu_handle_susfs_cmd(unsigned int cmd, void __user **arg)
++{
++	switch (cmd) {
++#ifdef CONFIG_KSU_SUSFS_SUS_PATH
++	case CMD_SUSFS_ADD_SUS_PATH:
++		susfs_add_sus_path(arg);
++		break;
++	case CMD_SUSFS_ADD_SUS_PATH_LOOP:
++		susfs_add_sus_path_loop(arg);
++		break;
++	case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:
++		susfs_set_sus_path_uid_filter(arg);
++		break;
++#endif
++#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++	case CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS:
++		susfs_set_hide_sus_mnts_for_non_su_procs(arg);
++		break;
++#endif
++#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++	case CMD_SUSFS_ADD_SUS_KSTAT:
++	case CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY:
++		susfs_add_sus_kstat(arg);
++		break;
++	case CMD_SUSFS_UPDATE_SUS_KSTAT:
++		susfs_update_sus_kstat(arg);
++		break;
++#endif
++#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
++	case CMD_SUSFS_SET_UNAME:
++		susfs_set_uname(arg);
++		break;
++#endif
++#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
++	case CMD_SUSFS_ENABLE_LOG:
++		susfs_enable_log(arg);
++		break;
++#endif
++#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
++	case CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG:
++		susfs_set_cmdline_or_bootconfig(arg);
++		break;
++#endif
++#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
++	case CMD_SUSFS_ADD_OPEN_REDIRECT:
++		susfs_add_open_redirect(arg);
++		break;
++#endif
++#ifdef CONFIG_KSU_SUSFS_SUS_MAP
++	case CMD_SUSFS_ADD_SUS_MAP:
++		susfs_add_sus_map(arg);
++		break;
++#endif
++#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
++	case CMD_SUSFS_SET_PRIORITY_UID_FILTER:
++		susfs_set_priority_uid_filter(arg);
++		break;
++#endif
++	case CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING:
++		susfs_set_avc_log_spoofing(arg);
++		break;
++	case CMD_SUSFS_SHOW_ENABLED_FEATURES:
++		susfs_get_enabled_features(arg);
++		break;
++	case CMD_SUSFS_SHOW_VARIANT:
++		susfs_show_variant(arg);
++		break;
++	case CMD_SUSFS_SHOW_VERSION:
++		susfs_show_version(arg);
++		break;
++	default:
++		return -EOPNOTSUPP;
++	}
++	return 0;
++}
++#endif
++
+ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
+ 			  void __user **arg)
+ {
+ 	if (magic1 != KSU_INSTALL_MAGIC1)
+ 		return 0;
+ 
++#ifdef CONFIG_KSU_SUSFS
++	if (magic2 == SUSFS_MAGIC) {
++		if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
++			return -EPERM;
++		return ksu_handle_susfs_cmd(cmd, arg);
++	}
++#endif
++
+ #ifdef CONFIG_KSU_DEBUG
+ 	pr_info("sys_reboot: intercepted call! magic: 0x%x id: %d\n", magic1,
+ 		magic2);
