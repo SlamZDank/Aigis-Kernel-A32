@@ -63,6 +63,7 @@ jobs:
           path: ci
           sparse-checkout: |
             patches/kernelsu
+            patches/nomount
             patches/susfs
             SUSFS
           persist-credentials: false
@@ -98,6 +99,7 @@ jobs:
           }
 
           checkout_dependency NoMount NoMount
+          git apply "$ci/patches/nomount/a32.patch"
           if [[ "$KSU_VARIANT" != none ]]; then
             checkout_dependency "$KSU_SUBMODULE" "$KSU_DIR"
             git apply --whitespace=nowarn "$ci/patches/kernelsu/$KSU_VARIANT.patch"

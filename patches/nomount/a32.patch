@@ -1,0 +1,30 @@
+Subject: [PATCH] Wire NoMount into the A32 kernel for CI builds
+
+diff --git a/fs/Kconfig b/fs/Kconfig
+index 618151063a8536a824e42cc707c8314806b1e8d5..416d6c43c0133865dd1da51befd2c90b26d5f836 100644
+--- a/fs/Kconfig
++++ b/fs/Kconfig
+@@ -316,4 +316,5 @@ source "fs/nls/Kconfig"
+ source "fs/dlm/Kconfig"
+ source "fs/unicode/Kconfig"
+ 
++source "fs/nomount/Kconfig"
+ endmenu
+diff --git a/fs/Makefile b/fs/Makefile
+index d08e7ddb11f91ec74f45e7e36a43493a14686a69..503254738b5a84ec32cecfdd2b9d62b25c0e75fc 100644
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -138,3 +138,5 @@ obj-$(CONFIG_CEPH_FS)		+= ceph/
+ obj-$(CONFIG_PSTORE)		+= pstore/
+ obj-$(CONFIG_EFIVAR_FS)		+= efivarfs/
+ obj-$(CONFIG_EROFS_FS)		+= erofs/
++
++obj-$(CONFIG_NOMOUNT) += nomount/
+diff --git a/fs/nomount b/fs/nomount
+new file mode 120000
+index 0000000000000000000000000000000000000000..608c8422a2dced08a3ba09f21fd2d4aa5bc21ec6
+--- /dev/null
++++ b/fs/nomount
+@@ -0,0 +1 @@
++../NoMount/kernel/src
+\ No newline at end of file
