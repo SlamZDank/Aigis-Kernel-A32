@@ -16,7 +16,7 @@
    - **Fork**: uncheck **Copy the default branch only**.
 2. Open **Actions** in your new repository and enable workflows if prompted. Make sure `kernel-ci` is your default branch.
 3. Open **Build Kernel** → **Run workflow** and select `kernel-ci`.
-4. Choose BakaSU, KernelSU-Next, or no KernelSU, then pick a BPF backport (`5.10` or `5.15`). SUSFS is optional and requires BakaSU or KernelSU-Next.
+4. Choose BakaSU, KernelSU-Next, or no KernelSU, then pick a BPF backport (`5.10` or `5.15`). SUSFS is optional and requires BakaSU or KernelSU-Next. Use **Include NoMount** to enable or disable NoMount independently.
 5. When the build finishes, download the artifact from the run's **Artifacts** section and extract the flashable ZIP.
 
 To update a dependency, run **Update Submodule**. It tests the new revision before updating the pin.

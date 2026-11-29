@@ -65,18 +65,17 @@ jobs:
             exit 0
           fi
 
-          # NoMount is also present in both KernelSU-free builds.
+          # Test only combinations that use the dependency being updated.
           matrix=$(jq -cn --arg dependency "$DEPENDENCY" '{
             include: [
-              (["bakasu", "ksunext"][] as $variant
+              ["bakasu", "ksunext", "none"][] as $variant
                 | ["5.10", "5.15"][] as $bpf
                 | ["no", "yes"][] as $susfs
-                | select($dependency == "nomount" or $dependency == $variant
+                | ["no", "yes"][] as $nomount
+                | select($variant != "none" or $susfs == "no")
+                | select(($dependency == "nomount" and $nomount == "yes") or $dependency == $variant
                     or ($dependency == "susfs" and $susfs == "yes"))
-                | {kernel_su: $variant, bpf_version: $bpf, enable_susfs: $susfs}),
-              (if $dependency == "nomount"
-                then ["5.10", "5.15"][] | {kernel_su: "none", bpf_version: ., enable_susfs: "no"}
-                else empty end)
+                | {kernel_su: $variant, bpf_version: $bpf, enable_susfs: $susfs, include_nomount: $nomount}
             ]
           }')
           {
@@ -86,7 +85,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   validate:
-    name: Validate ${{ matrix.kernel_su }} / BPF ${{ matrix.bpf_version }} / SUSFS ${{ matrix.enable_susfs }}
+    name: Validate ${{ matrix.kernel_su }} / BPF ${{ matrix.bpf_version }} / SUSFS ${{ matrix.enable_susfs }} / NoMount ${{ matrix.include_nomount }}
     needs: prepare
     if: needs.prepare.outputs.revision != ''
     strategy:
@@ -97,6 +96,7 @@ jobs:
       kernel_su: ${{ matrix.kernel_su }}
       bpf_version: ${{ matrix.bpf_version }}
       enable_susfs: ${{ matrix.enable_susfs }}
+      include_nomount: ${{ matrix.include_nomount }}
       candidate_submodule: ${{ needs.prepare.outputs.submodule }}
       candidate_revision: ${{ needs.prepare.outputs.revision }}
 
