@@ -1,0 +1,33 @@
+Subject: [PATCH] Keep A32 helpers on top of JackA1ltman's 4.14 SUSFS core
+
+Apply after importing fs/susfs.c and the two SUSFS headers from upstream.
+Keep the safe name lookup wrappers and the helper used by fs/readdir.c.
+
+diff --git a/fs/susfs.c b/fs/susfs.c
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -2703,3 +2703,7 @@
+ /* No module exit is needed becuase it should never be a loadable kernel module */
+ //void __init susfs_exit(void)
+ 
++/* Parent-kernel helper used by the fs/readdir.c sus_path hooks. */
++int susfs_get_data_path(struct path *path) {
++	return kern_path("/data", LOOKUP_FOLLOW, path);
++}
+diff --git a/include/linux/susfs.h b/include/linux/susfs.h
+--- a/include/linux/susfs.h
++++ b/include/linux/susfs.h
+@@ -8,6 +8,13 @@
+ #include <linux/path.h>
+ #include <linux/susfs_def.h>
+ #include <linux/statfs.h>
++
++#ifndef getname_safe
++#define getname_safe(name) (name == NULL ? ERR_PTR(-EINVAL) : getname(name))
++#endif
++#ifndef putname_safe
++#define putname_safe(name) (IS_ERR(name) ? NULL : putname(name))
++#endif
+ 
+ #define SUSFS_VERSION "v2.4.0"
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(5,0,0)
