@@ -93,6 +93,7 @@ jobs:
           ref: ${{ github.sha }}
           path: ci
           sparse-checkout: |
+            AnyKernel
             patches/kernelsu
             patches/nomount
             patches/susfs
@@ -553,7 +554,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          AK_DIR="$PWD/AnyKernel"
+          AK_DIR="$GITHUB_WORKSPACE/ci/AnyKernel"
           test -d "$AK_DIR"
           test -f "$AK_DIR/anykernel.sh"
 
