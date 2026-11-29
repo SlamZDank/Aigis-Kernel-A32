@@ -1,4 +1,0 @@
-[submodule "NoMount"]
-	path = NoMount
-	url = https://github.com/maxsteeel/nomount
-	branch = master
