@@ -1,5 +1,5 @@
 name: Build Kernel
-run-name: A32 · ${{ inputs.kernel_su }} · BPF ${{ inputs.bpf_version }} · SUSFS ${{ inputs.enable_susfs }}
+run-name: A32 · ${{ inputs.kernel_su == 'none' && 'No KernelSU · BPF 5.15 · SUSFS no' || format('{0} · BPF {1} · SUSFS {2}', inputs.kernel_su, inputs.bpf_version, inputs.enable_susfs) }}
 
 on:
   workflow_dispatch:
@@ -12,8 +12,9 @@ on:
         options:
           - bakasu
           - ksunext
+          - none
       enable_susfs:
-        description: Enable SUSFS
+        description: Enable SUSFS (forced off without KernelSU)
         type: choice
         required: true
         default: 'no'
@@ -21,7 +22,7 @@ on:
           - 'yes'
           - 'no'
       bpf_version:
-        description: BPF backport version
+        description: BPF backport version (uses 5.15 without KernelSU)
         type: choice
         required: true
         default: '5.15'
@@ -36,11 +37,11 @@ env:
   TOOLCHAIN_REPO: ZyCromerZ/Clang
   TOOLCHAIN_RELEASE: 14.0.6-20260619-release
   KSU_VARIANT: ${{ inputs.kernel_su }}
-  BPF_VERSION: ${{ inputs.bpf_version }}
-  ENABLE_SUSFS: ${{ inputs.enable_susfs }}
+  BPF_VERSION: ${{ inputs.kernel_su == 'none' && '5.15' || inputs.bpf_version }}
+  ENABLE_SUSFS: ${{ inputs.kernel_su == 'none' && 'no' || inputs.enable_susfs }}
   KSU_SUBMODULE: ${{ inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'BakaSU' }}
   KSU_DIR: ${{ inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'KernelSU' }}
-  KERNEL_REF: ${{ inputs.bpf_version == '5.15' && 'kernel-4.14-bpf5.15-legion' || 'kernel-4.14-bpf5.10-pheonix' }}
+  KERNEL_REF: ${{ (inputs.kernel_su == 'none' || inputs.bpf_version == '5.15') && 'kernel-4.14-bpf5.15-legion' || 'kernel-4.14-bpf5.10-pheonix' }}
 
 jobs:
   build:
@@ -66,7 +67,7 @@ jobs:
             SUSFS
           persist-credentials: false
 
-      - name: Checkout BPF ${{ inputs.bpf_version }} kernel
+      - name: Checkout BPF ${{ env.BPF_VERSION }} kernel
         uses: actions/checkout@v4
         with:
           ref: refs/heads/${{ env.KERNEL_REF }}
@@ -97,14 +98,16 @@ jobs:
           }
 
           checkout_dependency NoMount NoMount
-          checkout_dependency "$KSU_SUBMODULE" "$KSU_DIR"
-          git apply --whitespace=nowarn "$ci/patches/kernelsu/$KSU_VARIANT.patch"
-          test "$(readlink drivers/kernelsu)" = "../$KSU_DIR/kernel"
+          if [[ "$KSU_VARIANT" != none ]]; then
+            checkout_dependency "$KSU_SUBMODULE" "$KSU_DIR"
+            git apply --whitespace=nowarn "$ci/patches/kernelsu/$KSU_VARIANT.patch"
+            test "$(readlink drivers/kernelsu)" = "../$KSU_DIR/kernel"
+          fi
           echo "Dependency pins: kernel-ci@$(git -C "$ci" rev-parse HEAD)"
           echo "Kernel source: $KERNEL_REF@$(git rev-parse HEAD)"
 
       - name: Fetch SUSFS core and apply A32 patches
-        if: inputs.enable_susfs == 'yes'
+        if: env.ENABLE_SUSFS == 'yes'
         shell: bash
         run: |
           set -euo pipefail
@@ -147,8 +150,12 @@ jobs:
             kernel_name=' Aigis - SUN'
           fi
           test -n "$kernel_name"
-          scripts/config --file "$config" --set-str LOCALVERSION "$kernel_name" \
-            --enable KSU --enable KSU_MANUAL_HOOK --enable NOMOUNT
+          scripts/config --file "$config" --set-str LOCALVERSION "$kernel_name" --enable NOMOUNT
+          if [[ "$KSU_VARIANT" == none ]]; then
+            scripts/config --file "$config" --disable KSU --disable KSU_MANUAL_HOOK
+          else
+            scripts/config --file "$config" --enable KSU --enable KSU_MANUAL_HOOK
+          fi
           if [[ "$ENABLE_SUSFS" == yes ]]; then
             scripts/config --file "$config" --enable KSU_SUSFS \
               --enable KSU_SUSFS_SUS_PATH --enable KSU_SUSFS_SUS_MOUNT \
@@ -298,7 +305,7 @@ jobs:
           ls -lh "$toolchain/bin/"*gcc* "$toolchain/bin/"*g++* 2>&1 | head -n 20 || true
 
       - name: Check unmodified BakaSU source
-        if: inputs.kernel_su == 'bakasu' && inputs.enable_susfs == 'yes'
+        if: env.KSU_VARIANT == 'bakasu' && env.ENABLE_SUSFS == 'yes'
         shell: bash
         run: |
           set -euo pipefail
@@ -314,7 +321,9 @@ jobs:
           echo "Branch        : $KERNEL_REF"
           echo "Kernel commit : $(git rev-parse HEAD)"
           echo "Kernel branch : $(git rev-parse --abbrev-ref HEAD)"
-          echo "KernelSU SHA  : $(git -C "$KSU_DIR" rev-parse HEAD)"
+          if [[ "$KSU_VARIANT" != none ]]; then
+            echo "KernelSU SHA  : $(git -C "$KSU_DIR" rev-parse HEAD)"
+          fi
           echo "NoMount SHA   : $(git -C NoMount rev-parse HEAD 2>/dev/null || echo 'n/a')"
           echo "Toolchain     : $TOOLCHAIN"
           echo "OUT_DIR       : $OUT_DIR"
@@ -343,7 +352,14 @@ jobs:
 
           make O="$OUT_DIR" -j"$(nproc)" a32_slamzdank_defconfig
           grep -Fxq "CONFIG_LOCALVERSION=\"$KERNEL_LOCALVERSION\"" "$OUT_DIR/.config"
-          grep -Fxq 'CONFIG_KSU=y' "$OUT_DIR/.config"
+          if [[ "$KSU_VARIANT" == none ]]; then
+            if grep -Eq '^CONFIG_KSU=[ym]$' "$OUT_DIR/.config"; then
+              echo '::error::KernelSU was unexpectedly enabled'
+              exit 1
+            fi
+          else
+            grep -Fxq 'CONFIG_KSU=y' "$OUT_DIR/.config"
+          fi
           grep -Fxq 'CONFIG_NOMOUNT=y' "$OUT_DIR/.config"
           if [[ "$ENABLE_SUSFS" == yes ]]; then
             grep -Fxq 'CONFIG_KSU_SUSFS=y' "$OUT_DIR/.config"
@@ -353,7 +369,9 @@ jobs:
           fi
 
           # The KernelSU preinit runner is compiled during Kbuild.
-          make O="$OUT_DIR" headers_install INSTALL_HDR_PATH="$OUT_DIR/usr"
+          if [[ "$KSU_VARIANT" != none ]]; then
+            make O="$OUT_DIR" headers_install INSTALL_HDR_PATH="$OUT_DIR/usr"
+          fi
 
           make O="$OUT_DIR" -j"$(nproc)" \
             KCFLAGS=' -w -pipe -O3' \
@@ -363,12 +381,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log-${{ inputs.kernel_su }}-bpf-${{ inputs.bpf_version }}-susfs-${{ inputs.enable_susfs }}
+          name: build-log-${{ env.KSU_VARIANT }}-bpf-${{ env.BPF_VERSION }}-susfs-${{ env.ENABLE_SUSFS }}
           path: ${{ runner.temp }}/build.log
           if-no-files-found: warn
 
       - name: Verify BakaSU SUSFS integration
-        if: inputs.kernel_su == 'bakasu' && inputs.enable_susfs == 'yes'
+        if: env.KSU_VARIANT == 'bakasu' && env.ENABLE_SUSFS == 'yes'
         shell: bash
         run: |
           set -euo pipefail
@@ -479,6 +497,6 @@ jobs:
       - name: Upload AnyKernel artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AnyKernel-${{ inputs.kernel_su }}-bpf-${{ inputs.bpf_version }}-susfs-${{ inputs.enable_susfs }}
+          name: AnyKernel-${{ env.KSU_VARIANT }}-bpf-${{ env.BPF_VERSION }}-susfs-${{ env.ENABLE_SUSFS }}
           path: dist/
           if-no-files-found: error
