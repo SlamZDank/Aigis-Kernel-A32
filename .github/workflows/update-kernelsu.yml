@@ -1,0 +1,62 @@
+name: Update KernelSU or SUSFS
+run-name: Update ${{ inputs.dependency }} on kernel-ci
+
+on:
+  workflow_dispatch:
+    inputs:
+      dependency:
+        description: Dependency to update
+        type: choice
+        required: true
+        default: bakasu
+        options:
+          - bakasu
+          - ksunext
+          - susfs
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/kernel-ci'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: update-kernel-ci-pins
+      cancel-in-progress: false
+    env:
+      DEPENDENCY: ${{ inputs.dependency }}
+
+    steps:
+      - name: Checkout kernel-ci
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/kernel-ci
+
+      - name: Update the selected pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$DEPENDENCY" in
+            bakasu) submodule=BakaSU ;;
+            ksunext) submodule=KernelSU-Next ;;
+            susfs) submodule=SUSFS ;;
+            *) echo "::error::Unknown dependency: $DEPENDENCY"; exit 1 ;;
+          esac
+
+          test "$(git ls-tree HEAD -- "$submodule" | cut -d' ' -f1)" = 160000
+          current=$(git rev-parse "HEAD:$submodule")
+          url=$(git config --file .gitmodules --get "submodule.$submodule.url")
+          branch=$(git config --file .gitmodules --get "submodule.$submodule.branch")
+          target=$(git ls-remote --exit-code "$url" "refs/heads/$branch" | cut -f1)
+          [[ "$target" =~ ^[0-9a-f]{40}$ ]]
+          echo "$submodule ($branch): $current -> $target"
+          if [[ "$current" == "$target" ]]; then
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git update-index --cacheinfo "160000,$target,$submodule"
+          git commit -m "chore: bump $submodule to ${target:0:8} [skip ci]"
+          git push origin HEAD:refs/heads/kernel-ci

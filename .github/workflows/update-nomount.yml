@@ -12,7 +12,7 @@ jobs:
     if: github.ref == 'refs/heads/kernel-ci'
     runs-on: ubuntu-latest
     concurrency:
-      group: update-nomount-kernel-ci
+      group: update-kernel-ci-pins
       cancel-in-progress: false
 
     steps:
