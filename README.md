@@ -11,8 +11,10 @@
 
 ## Build your own kernel
 
-1. Click **Fork** and uncheck **Copy the default branch only** so your fork includes both kernel source branches.
-2. Open **Actions** in your fork and enable workflows if prompted. Make sure `kernel-ci` is your default branch.
+1. Create a copy that includes **all branches**. The build needs `kernel-ci` and both kernel source branches.
+   - **Use this template** → **Create a new repository**: check **Include all branches**.
+   - **Fork**: uncheck **Copy the default branch only**.
+2. Open **Actions** in your new repository and enable workflows if prompted. Make sure `kernel-ci` is your default branch.
 3. Open **Build Kernel** → **Run workflow** and select `kernel-ci`.
 4. Choose BakaSU, KernelSU-Next, or no KernelSU, then pick a BPF backport (`5.10` or `5.15`). SUSFS is optional and requires BakaSU or KernelSU-Next.
 5. When the build finishes, download the artifact from the run's **Artifacts** section and extract the flashable ZIP.
