@@ -16,25 +16,33 @@ on:
           - nomount
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: update-kernel-ci-pins
+  cancel-in-progress: false
 
 jobs:
-  update:
+  prepare:
+    name: Resolve candidate pin
     if: github.ref == 'refs/heads/kernel-ci'
     runs-on: ubuntu-latest
-    concurrency:
-      group: update-kernel-ci-pins
-      cancel-in-progress: false
     env:
       DEPENDENCY: ${{ inputs.dependency }}
+    outputs:
+      submodule: ${{ steps.candidate.outputs.submodule }}
+      revision: ${{ steps.candidate.outputs.revision }}
+      matrix: ${{ steps.candidate.outputs.matrix }}
 
     steps:
       - name: Checkout kernel-ci
         uses: actions/checkout@v4
         with:
-          ref: refs/heads/kernel-ci
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Update the selected pin
+      - name: Resolve upstream revision and affected builds
+        id: candidate
         shell: bash
         run: |
           set -euo pipefail
@@ -57,8 +65,72 @@ jobs:
             exit 0
           fi
 
+          # NoMount is also present in the KernelSU-free 5.15 build.
+          matrix=$(jq -cn --arg dependency "$DEPENDENCY" '{
+            include: [
+              (["bakasu", "ksunext"][] as $variant
+                | ["5.10", "5.15"][] as $bpf
+                | ["no", "yes"][] as $susfs
+                | select($dependency == "nomount" or $dependency == $variant
+                    or ($dependency == "susfs" and $susfs == "yes"))
+                | {kernel_su: $variant, bpf_version: $bpf, enable_susfs: $susfs}),
+              (if $dependency == "nomount"
+                then {kernel_su: "none", bpf_version: "5.15", enable_susfs: "no"}
+                else empty end)
+            ]
+          }')
+          {
+            echo "submodule=$submodule"
+            echo "revision=$target"
+            echo "matrix=$matrix"
+          } >> "$GITHUB_OUTPUT"
+
+  validate:
+    name: Validate ${{ matrix.kernel_su }} / BPF ${{ matrix.bpf_version }} / SUSFS ${{ matrix.enable_susfs }}
+    needs: prepare
+    if: needs.prepare.outputs.revision != ''
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    uses: ./.github/workflows/build-kernel.yml
+    with:
+      kernel_su: ${{ matrix.kernel_su }}
+      bpf_version: ${{ matrix.bpf_version }}
+      enable_susfs: ${{ matrix.enable_susfs }}
+      candidate_submodule: ${{ needs.prepare.outputs.submodule }}
+      candidate_revision: ${{ needs.prepare.outputs.revision }}
+
+  promote:
+    name: Promote validated pin to kernel-ci
+    needs: [prepare, validate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      SUBMODULE: ${{ needs.prepare.outputs.submodule }}
+      REVISION: ${{ needs.prepare.outputs.revision }}
+      VALIDATED_BASE: ${{ github.sha }}
+
+    steps:
+      - name: Checkout the validated base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Commit and push the validated pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$VALIDATED_BASE"
+          current_base=$(git ls-remote --exit-code origin refs/heads/kernel-ci | cut -f1)
+          if [[ "$current_base" != "$VALIDATED_BASE" ]]; then
+            echo '::error::kernel-ci changed during validation. Start a new update run to validate against the latest commit.'
+            exit 1
+          fi
+
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git update-index --cacheinfo "160000,$target,$submodule"
-          git commit -m "chore: bump $submodule to ${target:0:8} [skip ci]"
-          git push origin HEAD:refs/heads/kernel-ci
+          git update-index --cacheinfo "160000,$REVISION,$SUBMODULE"
+          git commit -m "chore: bump $SUBMODULE to ${REVISION:0:8} [skip ci]"
+          git push --force-with-lease="refs/heads/kernel-ci:$VALIDATED_BASE" \
+            origin HEAD:refs/heads/kernel-ci

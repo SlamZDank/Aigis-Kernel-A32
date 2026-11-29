@@ -29,6 +29,23 @@ on:
         options:
           - '5.15'
           - '5.10'
+  workflow_call:
+    inputs:
+      kernel_su:
+        type: string
+        required: true
+      enable_susfs:
+        type: string
+        required: true
+      bpf_version:
+        type: string
+        required: true
+      candidate_submodule:
+        type: string
+        required: true
+      candidate_revision:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -69,6 +86,24 @@ jobs:
             SUSFS
           persist-credentials: false
 
+      - name: Stage candidate submodule pin for validation
+        if: inputs.candidate_submodule != ''
+        working-directory: ci
+        shell: bash
+        env:
+          CANDIDATE_SUBMODULE: ${{ inputs.candidate_submodule }}
+          CANDIDATE_REVISION: ${{ inputs.candidate_revision }}
+        run: |
+          set -euo pipefail
+          case "$CANDIDATE_SUBMODULE" in
+            BakaSU|KernelSU-Next|SUSFS|NoMount) ;;
+            *) echo "::error::Unknown submodule: $CANDIDATE_SUBMODULE"; exit 1 ;;
+          esac
+          [[ "$CANDIDATE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git ls-tree HEAD -- "$CANDIDATE_SUBMODULE" | cut -d' ' -f1)" = 160000
+          git update-index --cacheinfo "160000,$CANDIDATE_REVISION,$CANDIDATE_SUBMODULE"
+          echo "Validating $CANDIDATE_SUBMODULE@$CANDIDATE_REVISION"
+
       - name: Checkout BPF ${{ env.BPF_VERSION }} kernel
         uses: actions/checkout@v4
         with:
@@ -87,7 +122,7 @@ jobs:
           checkout_dependency() {
             local name=$1 directory=$2 revision url branch
             test "$(git -C "$ci" ls-tree HEAD -- "$name" | cut -d' ' -f1)" = 160000
-            revision=$(git -C "$ci" rev-parse "HEAD:$name")
+            revision=$(git -C "$ci" rev-parse ":$name")
             url=$(git config --file "$ci/.gitmodules" --get "submodule.$name.url")
             branch=$(git config --file "$ci/.gitmodules" --get "submodule.$name.branch")
             git clone --no-checkout --single-branch --branch "$branch" "$url" "$directory"
@@ -467,6 +502,21 @@ jobs:
           sha256sum "$OUT_DIR/arch/arm64/boot/Image" | tee "$RUNNER_TEMP/image.sha256"
           echo "Image size: $(stat -c%s "$OUT_DIR/arch/arm64/boot/Image") bytes"
           file "$OUT_DIR/arch/arm64/boot/Image"
+
+      - name: Verify KernelSU-Next SUSFS interface
+        if: env.KSU_VARIANT == 'ksunext' && env.ENABLE_SUSFS == 'yes'
+        shell: bash
+        run: |
+          set -euo pipefail
+          symbols="$RUNNER_TEMP/ksunext-vmlinux-symbols.txt"
+          "$TOOLCHAIN/bin/llvm-nm" --defined-only "$OUT_DIR/vmlinux" > "$symbols"
+          for symbol in ksu_handle_sys_reboot susfs_init susfs_show_version \
+            susfs_show_variant susfs_get_enabled_features; do
+            if ! grep -q " $symbol$" "$symbols"; then
+              echo "::error::Missing KernelSU-Next SUSFS symbol: $symbol"
+              exit 1
+            fi
+          done
 
       - name: Package AnyKernel ZIP
         shell: bash
