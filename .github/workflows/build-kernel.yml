@@ -40,7 +40,7 @@ env:
   ENABLE_SUSFS: ${{ inputs.enable_susfs }}
   KSU_SUBMODULE: ${{ inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'BakaSU' }}
   KSU_DIR: ${{ inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'KernelSU' }}
-  KERNEL_REF: ${{ inputs.bpf_version == '5.15' && 'bpf-5.15-legion' || (inputs.kernel_su == 'ksunext' && 'main-ksun' || 'main-bakasu') }}
+  KERNEL_REF: ${{ inputs.bpf_version == '5.15' && 'kernel-4.14-bpf5.15-legion' || 'kernel-4.14-bpf5.10-pheonix' }}
 
 jobs:
   build:
@@ -61,6 +61,7 @@ jobs:
           ref: ${{ github.sha }}
           path: ci
           sparse-checkout: |
+            patches/kernelsu
             patches/susfs
             SUSFS
           persist-credentials: false
@@ -96,24 +97,8 @@ jobs:
           }
 
           checkout_dependency NoMount NoMount
-          if [[ "$KSU_VARIANT" == ksunext ]]; then
-            if [[ "$BPF_VERSION" == 5.15 ]]; then
-              # Reuse the native KernelSU-Next call sites from the 5.10 variant.
-              # Guard against copying over changes that are specific to 5.15.
-              hooks=(drivers/kernelsu fs/exec.c fs/internal.h fs/open.c fs/read_write.c
-                     fs/stat.c kernel/reboot.c security/selinux/ss/services.c)
-              git fetch --no-tags --depth=1 origin \
-                refs/heads/main-bakasu:refs/remotes/origin/main-bakasu \
-                refs/heads/main-ksun:refs/remotes/origin/main-ksun
-              git diff --exit-code HEAD origin/main-bakasu -- "${hooks[@]}"
-              git restore --source=origin/main-ksun -- "${hooks[@]}"
-            else
-              # The 5.10 source has a direct call using BakaSU's three-argument
-              # ABI. Next handles this transition via its task_fix_setuid LSM.
-              perl -0pi -e 's/^#ifdef CONFIG_KSU\n(?:extern int ksu_handle_setresuid\(uid_t ruid, uid_t euid, uid_t suid\);|\t\(void\)ksu_handle_setresuid\(ruid, euid, suid\);)\n#endif\n//mg' kernel/sys.c
-            fi
-          fi
           checkout_dependency "$KSU_SUBMODULE" "$KSU_DIR"
+          git apply --whitespace=nowarn "$ci/patches/kernelsu/$KSU_VARIANT.patch"
           test "$(readlink drivers/kernelsu)" = "../$KSU_DIR/kernel"
           echo "Dependency pins: kernel-ci@$(git -C "$ci" rev-parse HEAD)"
           echo "Kernel source: $KERNEL_REF@$(git rev-parse HEAD)"
@@ -158,10 +143,12 @@ jobs:
           kernel_name=$(sed -n 's/^CONFIG_LOCALVERSION="\(.*\)"$/\1/p' "$config")
           if [[ "$BPF_VERSION" == 5.15 && "$ENABLE_SUSFS" == yes ]]; then
             kernel_name=' Aigis - DEVIL'
+          elif [[ "$BPF_VERSION" == 5.10 && "$KSU_VARIANT" == ksunext ]]; then
+            kernel_name=' Aigis - SUN'
           fi
           test -n "$kernel_name"
           scripts/config --file "$config" --set-str LOCALVERSION "$kernel_name" \
-            --enable KSU --enable NOMOUNT
+            --enable KSU --enable KSU_MANUAL_HOOK --enable NOMOUNT
           if [[ "$ENABLE_SUSFS" == yes ]]; then
             scripts/config --file "$config" --enable KSU_SUSFS \
               --enable KSU_SUSFS_SUS_PATH --enable KSU_SUSFS_SUS_MOUNT \
@@ -175,9 +162,6 @@ jobs:
             fi
           else
             scripts/config --file "$config" --disable KSU_SUSFS
-          fi
-          if [[ "$KSU_VARIANT" == ksunext ]]; then
-            scripts/config --file "$config" --enable KSU_MANUAL_HOOK
           fi
           echo "KERNEL_LOCALVERSION=$kernel_name" >> "$GITHUB_ENV"
 
