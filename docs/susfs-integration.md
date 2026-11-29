@@ -3,14 +3,16 @@
 The core files (`fs/susfs.c`, `include/linux/susfs.h`,
 `include/linux/susfs_def.h`) are JackA1ltman's non-GKI 4.14 port of SUSFS
 **v2.4.0**, from commit
-`ec069a4e34f992d602a6b40d2e211df2516e2865` (2026-11-18). The rest of the
-kernel keeps the existing 4.14 hook layout for that port.
+`935a98c0d11c02b5bd1db57d2832b66d641568b5` (2026-11-29). This includes the
+4.14-port fixes after the original v2.4.0 import: sdcardfs sus-path hiding,
+the f2fs/fsnotify and namei error-path fixes, IDA allocation retries, and
+AS flags moved from `inode->i_state` to `inode->i_mapping->flags`. The rest of
+the kernel keeps the existing 4.14 hook layout for that port.
 
 Parent-side additions on top of the upstream core:
 
 - `getname_safe`/`putname_safe` helpers for this tree's namei call sites.
 - `susfs_get_data_path()` for the `fs/readdir.c` sus-path hooks.
-- No-op `SUSFS_LOGI_RL`/`SUSFS_LOGE_RL` macros when logging is disabled.
 - `SUSFS_KERNEL_READ_NEW`, because 4.14.357 has the four-argument
   `kernel_read()`. `fs/Makefile` detects the signature and defines it.
 
@@ -88,12 +90,14 @@ ksu_susfs set_sus_path_uid_filter com.example.one
 The filter uses UIDs 10000 through 19999, resolves names from
 `/data/system/packages.list`, and refreshes the same way as the priority
 filter (`susfs_parse_sus_path_app_strings()`). Processes below UID 10000 are
-not affected; UIDs 90000 and above are always allowed.
+not affected; UIDs 90000 and above (isolated processes) are always hidden.
 
 This is a behavior change from v2.3.0, where a sus path was hidden only from
 apps other than its owner. With v2.4.0 an app process in the 10000-89999 range
-does not see a sus path unless it is on the allowlist. Userspace tooling that
-adds sus paths must configure the filter, or the owning app loses visibility.
+does not see a sus path unless it is on the allowlist. On sdcardfs, apps still
+see paths they own, and the flag is also applied to the lower inode so every
+storage view agrees. Userspace tooling that adds sus paths must configure the
+filter, or the owning app loses visibility.
 
 ## Validation boundary
 
