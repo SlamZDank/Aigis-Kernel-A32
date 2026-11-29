@@ -37,6 +37,7 @@ env:
   TOOLCHAIN_REPO: ZyCromerZ/Clang
   TOOLCHAIN_RELEASE: 14.0.6-20260619-release
   KSU_VARIANT: ${{ inputs.kernel_su }}
+  KSU_LABEL: ${{ inputs.kernel_su == 'bakasu' && 'BakaSU' || (inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'No-KernelSU') }}
   BPF_VERSION: ${{ inputs.kernel_su == 'none' && '5.15' || inputs.bpf_version }}
   ENABLE_SUSFS: ${{ inputs.kernel_su == 'none' && 'no' || inputs.enable_susfs }}
   KSU_SUBMODULE: ${{ inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'BakaSU' }}
@@ -499,6 +500,6 @@ jobs:
       - name: Upload AnyKernel artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AnyKernel-${{ env.KSU_VARIANT }}-bpf-${{ env.BPF_VERSION }}-susfs-${{ env.ENABLE_SUSFS }}
+          name: Aigis-${{ env.KSU_LABEL }}-bpf-${{ env.BPF_VERSION }}-${{ env.ENABLE_SUSFS }}SuSFs
           path: dist/
           if-no-files-found: error
