@@ -60,7 +60,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: ci
-          sparse-checkout: patches/susfs
+          sparse-checkout: |
+            patches/susfs
+            SUSFS
           persist-credentials: false
 
       - name: Checkout BPF ${{ inputs.bpf_version }} kernel
@@ -119,16 +121,13 @@ jobs:
       - name: Fetch SUSFS core and apply A32 patches
         if: inputs.enable_susfs == 'yes'
         shell: bash
-        env:
-          SUSFS_CORE_REVISION: 935a98c0d11c02b5bd1db57d2832b66d641568b5
         run: |
           set -euo pipefail
-          patches="$GITHUB_WORKSPACE/ci/patches/susfs"
-          upstream_patch="$RUNNER_TEMP/susfs_patch_to_4.14.patch"
-          echo "Downloading JackA1ltman/NonGKI_Kernel_Build_2nd@$SUSFS_CORE_REVISION"
-          curl --fail --location --silent --show-error --retry 3 \
-            "https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/$SUSFS_CORE_REVISION/Patches/Patch/susfs_patch_to_4.14.patch" \
-            --output "$upstream_patch"
+          ci="$GITHUB_WORKSPACE/ci"
+          patches="$ci/patches/susfs"
+          git -C "$ci" submodule update --init --depth 1 -- SUSFS
+          echo "SUSFS source: $(git -C "$ci/SUSFS" rev-parse HEAD)"
+          upstream_patch="$ci/SUSFS/Patches/Patch/susfs_patch_to_4.14.patch"
 
           # The A32 patch series provides the hooks for this kernel tree.
           git apply --whitespace=nowarn \

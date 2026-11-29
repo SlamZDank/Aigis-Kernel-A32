@@ -10,3 +10,7 @@
 	path = NoMount
 	url = https://github.com/maxsteeel/nomount.git
 	branch = master
+[submodule "SUSFS"]
+	path = SUSFS
+	url = https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git
+	branch = mainline
