@@ -38,6 +38,7 @@ env:
   KSU_VARIANT: ${{ inputs.kernel_su }}
   BPF_VERSION: ${{ inputs.bpf_version }}
   ENABLE_SUSFS: ${{ inputs.enable_susfs }}
+  KSU_SUBMODULE: ${{ inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'BakaSU' }}
   KSU_DIR: ${{ inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'KernelSU' }}
   KERNEL_REF: ${{ inputs.bpf_version == '5.15' && 'bpf-5.15-legion' || (inputs.kernel_su == 'ksunext' && 'main-ksun' || 'main-bakasu') }}
 
@@ -54,10 +55,10 @@ jobs:
       OUT_DIR: ${{ github.workspace }}/out
 
     steps:
-      - name: Checkout SUSFS patches
-        if: inputs.enable_susfs == 'yes'
+      - name: Checkout CI dependency pins and patches
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           path: ci
           sparse-checkout: patches/susfs
           persist-credentials: false
@@ -73,8 +74,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git submodule update --init --depth 1 NoMount
+          ci="$GITHUB_WORKSPACE/ci"
 
+          # Clone into the kernel tree so Kbuild sees the expected source paths
+          # and has the dependency history it uses for version strings.
+          checkout_dependency() {
+            local name=$1 directory=$2 revision url branch
+            test "$(git -C "$ci" ls-tree HEAD -- "$name" | cut -d' ' -f1)" = 160000
+            revision=$(git -C "$ci" rev-parse "HEAD:$name")
+            url=$(git config --file "$ci/.gitmodules" --get "submodule.$name.url")
+            branch=$(git config --file "$ci/.gitmodules" --get "submodule.$name.branch")
+            git clone --no-checkout --single-branch --branch "$branch" "$url" "$directory"
+            if ! git -C "$directory" cat-file -e "$revision^{commit}"; then
+              git -C "$directory" fetch origin "$revision"
+            fi
+            git -C "$directory" checkout --detach "$revision"
+            git -C "$directory" submodule update --init --recursive
+            echo "$name source: $url@$revision"
+          }
+
+          checkout_dependency NoMount NoMount
           if [[ "$KSU_VARIANT" == ksunext ]]; then
             if [[ "$BPF_VERSION" == 5.15 ]]; then
               # Reuse the native KernelSU-Next call sites from the 5.10 variant.
@@ -86,30 +105,16 @@ jobs:
                 refs/heads/main-ksun:refs/remotes/origin/main-ksun
               git diff --exit-code HEAD origin/main-bakasu -- "${hooks[@]}"
               git restore --source=origin/main-ksun -- "${hooks[@]}"
-              ksu_commit=$(git rev-parse "origin/main-ksun:$KSU_DIR")
             else
-              ksu_commit=$(git rev-parse "HEAD:$KSU_DIR")
               # The 5.10 source has a direct call using BakaSU's three-argument
               # ABI. Next handles this transition via its task_fix_setuid LSM.
               perl -0pi -e 's/^#ifdef CONFIG_KSU\n(?:extern int ksu_handle_setresuid\(uid_t ruid, uid_t euid, uid_t suid\);|\t\(void\)ksu_handle_setresuid\(ruid, euid, suid\);)\n#endif\n//mg' kernel/sys.c
             fi
-            ksu_url=https://github.com/KernelSU-Next/KernelSU-Next.git
-            ksu_branch=legacy
-          else
-            ksu_commit=$(git rev-parse "HEAD:$KSU_DIR")
-            ksu_url=https://github.com/Baka-SU/BakaSU.git
-            ksu_branch=main
           fi
-          git clone --no-checkout --single-branch --branch "$ksu_branch" "$ksu_url" "$KSU_DIR"
-          if ! git -C "$KSU_DIR" cat-file -e "$ksu_commit^{commit}"; then
-            git -C "$KSU_DIR" fetch origin "$ksu_commit"
-          fi
-          git -C "$KSU_DIR" checkout --detach "$ksu_commit"
-          git -C "$KSU_DIR" submodule update --init --recursive
+          checkout_dependency "$KSU_SUBMODULE" "$KSU_DIR"
           test "$(readlink drivers/kernelsu)" = "../$KSU_DIR/kernel"
+          echo "Dependency pins: kernel-ci@$(git -C "$ci" rev-parse HEAD)"
           echo "Kernel source: $KERNEL_REF@$(git rev-parse HEAD)"
-          echo "KernelSU source: $ksu_url@$ksu_commit"
-          echo "NoMount source: $(git -C NoMount rev-parse HEAD)"
 
       - name: Fetch SUSFS core and apply A32 patches
         if: inputs.enable_susfs == 'yes'

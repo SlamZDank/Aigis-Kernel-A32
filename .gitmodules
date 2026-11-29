@@ -1,0 +1,12 @@
+[submodule "BakaSU"]
+	path = BakaSU
+	url = https://github.com/Baka-SU/BakaSU.git
+	branch = main
+[submodule "KernelSU-Next"]
+	path = KernelSU-Next
+	url = https://github.com/KernelSU-Next/KernelSU-Next.git
+	branch = legacy
+[submodule "NoMount"]
+	path = NoMount
+	url = https://github.com/maxsteeel/nomount.git
+	branch = master
