@@ -65,7 +65,7 @@ jobs:
             exit 0
           fi
 
-          # NoMount is also present in the KernelSU-free 5.15 build.
+          # NoMount is also present in both KernelSU-free builds.
           matrix=$(jq -cn --arg dependency "$DEPENDENCY" '{
             include: [
               (["bakasu", "ksunext"][] as $variant
@@ -75,7 +75,7 @@ jobs:
                     or ($dependency == "susfs" and $susfs == "yes"))
                 | {kernel_su: $variant, bpf_version: $bpf, enable_susfs: $susfs}),
               (if $dependency == "nomount"
-                then {kernel_su: "none", bpf_version: "5.15", enable_susfs: "no"}
+                then ["5.10", "5.15"][] | {kernel_su: "none", bpf_version: ., enable_susfs: "no"}
                 else empty end)
             ]
           }')

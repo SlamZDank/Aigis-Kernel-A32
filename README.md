@@ -14,7 +14,7 @@
 1. Click **Fork** and uncheck **Copy the default branch only** so your fork includes both kernel source branches.
 2. Open **Actions** in your fork and enable workflows if prompted. Make sure `kernel-ci` is your default branch.
 3. Open **Build Kernel** → **Run workflow** and select `kernel-ci`.
-4. Choose BakaSU, KernelSU-Next, or no KernelSU, then choose whether to enable SUSFS and which BPF backport to use (`5.10` or `5.15`). Choosing no KernelSU disables SUSFS and uses BPF `5.15`.
+4. Choose BakaSU, KernelSU-Next, or no KernelSU, then pick a BPF backport (`5.10` or `5.15`). SUSFS is optional and requires BakaSU or KernelSU-Next.
 5. When the build finishes, download the artifact from the run's **Artifacts** section and extract the flashable ZIP.
 
 To update a dependency, run **Update Submodule**. It tests the new revision before updating the pin.

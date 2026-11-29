@@ -1,5 +1,5 @@
 name: Build Kernel
-run-name: A32 · ${{ inputs.kernel_su == 'none' && 'No KernelSU · BPF 5.15 · SUSFS no' || format('{0} · BPF {1} · SUSFS {2}', inputs.kernel_su, inputs.bpf_version, inputs.enable_susfs) }}
+run-name: A32 · ${{ inputs.kernel_su == 'none' && 'No KernelSU' || inputs.kernel_su }} · BPF ${{ inputs.bpf_version }} · SUSFS ${{ inputs.kernel_su == 'none' && 'no' || inputs.enable_susfs }}
 
 on:
   workflow_dispatch:
@@ -22,7 +22,7 @@ on:
           - 'yes'
           - 'no'
       bpf_version:
-        description: BPF backport version (uses 5.15 without KernelSU)
+        description: BPF backport version
         type: choice
         required: true
         default: '5.15'
@@ -55,11 +55,11 @@ env:
   TOOLCHAIN_RELEASE: 14.0.6-20260619-release
   KSU_VARIANT: ${{ inputs.kernel_su }}
   KSU_LABEL: ${{ inputs.kernel_su == 'bakasu' && 'BakaSU' || (inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'No-KernelSU') }}
-  BPF_VERSION: ${{ inputs.kernel_su == 'none' && '5.15' || inputs.bpf_version }}
+  BPF_VERSION: ${{ inputs.bpf_version }}
   ENABLE_SUSFS: ${{ inputs.kernel_su == 'none' && 'no' || inputs.enable_susfs }}
   KSU_SUBMODULE: ${{ inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'BakaSU' }}
   KSU_DIR: ${{ inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'KernelSU' }}
-  KERNEL_REF: ${{ (inputs.kernel_su == 'none' || inputs.bpf_version == '5.15') && 'kernel-4.14-bpf5.15-legion' || 'kernel-4.14-bpf5.10-pheonix' }}
+  KERNEL_REF: ${{ inputs.bpf_version == '5.15' && 'kernel-4.14-bpf5.15-legion' || 'kernel-4.14-bpf5.10-pheonix' }}
 
 jobs:
   build:
