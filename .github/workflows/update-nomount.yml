@@ -47,9 +47,17 @@ jobs:
           fi
           git -C NoMount checkout -B master origin/master
           git -C NoMount reset --hard origin/master
-          echo "NoMount now $(git -C NoMount rev-parse --short HEAD) origin $(git -C NoMount rev-parse --short origin/master)"
+
+          # Remember the commit we actually want BEFORE setup.sh runs
+          TARGET=$(git -C NoMount rev-parse origin/master)
+          echo "NoMount target: $TARGET"
+
           # Keep upstream setup.sh for symlink/Makefile/Kconfig idempotency
-          curl https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh | bash - || true
+          curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh | bash - || true
+
+          # setup.sh checks out the latest tag; force NoMount back to the target commit
+          git -C NoMount checkout --detach "$TARGET"
+          echo "NoMount now $(git -C NoMount rev-parse --short HEAD) target $(git -C NoMount rev-parse --short "$TARGET")"
 
       - name: Detect changes
         id: diff
