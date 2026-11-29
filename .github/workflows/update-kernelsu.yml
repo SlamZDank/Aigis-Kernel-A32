@@ -1,11 +1,11 @@
-name: Update KernelSU or SUSFS
+name: Update Submodule
 run-name: Update ${{ inputs.dependency }} on kernel-ci
 
 on:
   workflow_dispatch:
     inputs:
       dependency:
-        description: Dependency to update
+        description: Submodule to update
         type: choice
         required: true
         default: bakasu
@@ -13,6 +13,7 @@ on:
           - bakasu
           - ksunext
           - susfs
+          - nomount
 
 permissions:
   contents: write
@@ -41,6 +42,7 @@ jobs:
             bakasu) submodule=BakaSU ;;
             ksunext) submodule=KernelSU-Next ;;
             susfs) submodule=SUSFS ;;
+            nomount) submodule=NoMount ;;
             *) echo "::error::Unknown dependency: $DEPENDENCY"; exit 1 ;;
           esac
 
