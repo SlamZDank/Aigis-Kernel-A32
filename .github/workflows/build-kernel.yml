@@ -565,9 +565,7 @@ jobs:
           cp -v "$OUT_DIR/arch/arm64/boot/Image" "$AK_DIR/Image"
           ls -lh "$AK_DIR/Image"
 
-          sha=$(git rev-parse --short=8 HEAD)
-          date=$(date -u +%Y%m%d)
-          zip_name="Aigis-Kernel-${KSU_VARIANT}-BPF-${BPF_VERSION}-SUSFS-${ENABLE_SUSFS}${NOMOUNT_SUFFIX}-${date}-${sha}.zip"
+          zip_name="Aigis-${KSU_LABEL}-bpf-${BPF_VERSION}-${ENABLE_SUSFS}SuSFS${NOMOUNT_SUFFIX}.zip"
 
           mkdir -p "$GITHUB_WORKSPACE/dist"
           (
@@ -577,11 +575,18 @@ jobs:
 
           cd "$GITHUB_WORKSPACE/dist"
           unzip -p "$zip_name" Image | cmp - "$AK_DIR/Image"
-          sha256sum "$zip_name" | tee SHA256SUMS.txt
+          sha256sum "$zip_name" | tee "${zip_name}.sha256"
 
-      - name: Upload AnyKernel artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload flashable AnyKernel ZIP
+        uses: actions/upload-artifact@v7
         with:
-          name: Aigis-${{ env.KSU_LABEL }}-bpf-${{ env.BPF_VERSION }}-${{ env.ENABLE_SUSFS }}SuSFS${{ env.NOMOUNT_SUFFIX }}
-          path: dist/
+          path: dist/*.zip
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload AnyKernel checksum
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip.sha256
+          archive: false
           if-no-files-found: error
