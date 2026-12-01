@@ -6825,7 +6825,7 @@ BPF_CALL_5(bpf_tcp_gen_syncookie, struct sock *, sk, void *, iph, u32, iph_len,
 		if (sk->sk_family == AF_INET6 && sk->sk_ipv6only)
 			return -EINVAL;
 
-		mss = tcp_v4_get_syncookie(sk, iph, th, &cookie);
+		mss = tcp_v4_get_syncookie(sk, iph, th, th_len, &cookie);
 		break;
 
 #if IS_BUILTIN(CONFIG_IPV6)
@@ -6836,7 +6836,7 @@ BPF_CALL_5(bpf_tcp_gen_syncookie, struct sock *, sk, void *, iph, u32, iph_len,
 		if (sk->sk_family != AF_INET6)
 			return -EINVAL;
 
-		mss = tcp_v6_get_syncookie(sk, iph, th, &cookie);
+		mss = tcp_v6_get_syncookie(sk, iph, th, th_len, &cookie);
 		break;
 #endif /* CONFIG_IPV6 */
 
