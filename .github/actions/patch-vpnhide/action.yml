@@ -34,7 +34,7 @@ runs:
         # The 4.14 injector predates the BPF iterator backport and the
         # __inet6_bind / __sys_setsockopt / __sys_getsockopt splits used by
         # this kernel. Apply the local injector fixes before running it.
-        injector_patch="$GITHUB_ACTION_PATH/0001-inject-legacy-4.14-fixes.patch"
+        injector_patch="$GITHUB_WORKSPACE/ci/patches/vpnhide/0001-inject-legacy-4.14-fixes.patch"
         if git -C vpnhide apply --check --whitespace=nowarn "$injector_patch" 2>/dev/null; then
           git -C vpnhide apply --whitespace=nowarn "$injector_patch"
         elif git -C vpnhide apply --reverse --check --whitespace=nowarn "$injector_patch" 2>/dev/null; then

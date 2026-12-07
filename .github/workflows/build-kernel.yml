@@ -115,6 +115,7 @@ jobs:
             patches/kernelsu
             patches/nomount
             patches/susfs
+            patches/vpnhide
             SUSFS
           persist-credentials: false
 
