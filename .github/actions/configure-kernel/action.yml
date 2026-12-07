@@ -11,7 +11,11 @@ runs:
         cd "$GITHUB_WORKSPACE/kernel"
         config="arch/${KERNEL_ARCH}/configs/${DEFCONFIG_NAME}"
         kernel_name=$(sed -n 's/^CONFIG_LOCALVERSION="\(.*\)"$/\1/p' "$config")
-        if [[ "$BPF_VERSION" == 5.15 && "$ENABLE_SUSFS" == yes ]]; then
+        if [[ "$KSU_VARIANT" != none && "$ENABLE_SUSFS" == yes \
+           && "$INCLUDE_NOMOUNT" == yes && "$FGETPRIORITY_ENABLE" == yes \
+           && "$VPNHIDE_ENABLE" == yes ]]; then
+          kernel_name=' Aigis - JUSTICE'
+        elif [[ "$BPF_VERSION" == 5.15 && "$ENABLE_SUSFS" == yes ]]; then
           kernel_name=' Aigis - DEVIL'
         elif [[ "$BPF_VERSION" == 5.10 && "$KSU_VARIANT" == ksunext ]]; then
           kernel_name=' Aigis - SUN'
