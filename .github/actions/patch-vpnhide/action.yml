@@ -1,0 +1,54 @@
+name: Patch VPNHide
+description: Clone the VPNHide Next 4.14 source branch and inject its in-tree hooks into the kernel.
+
+inputs:
+  branch:
+    description: vpnhide_next_backend branch to clone.
+    required: false
+    default: '4.14-support'
+  profile:
+    description: apply.sh compatibility profile to use.
+    required: false
+    default: 'upstream-4.14'
+
+runs:
+  using: composite
+  steps:
+    - name: Patch VPNHide
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE/kernel"
+
+        # Patch only if the VPNHIDE symbol is not already defined in any Kconfig
+        if grep -rqsE --exclude-dir=.git --include='Kconfig*' '^config[[:space:]]+VPNHIDE[[:space:]]*$' .; then
+          echo "[-] Kernel already has VPNHide embedded, skipped."
+          exit 0
+        fi
+
+        # Clean up any leftover directory before cloning
+        rm -rf vpnhide
+        git clone --depth=1 --branch "${{ inputs.branch }}" \
+          https://github.com/soranerai/vpnhide_next_backend.git vpnhide
+
+        # The 4.14 injector predates the BPF iterator backport and the
+        # __inet6_bind / __sys_setsockopt / __sys_getsockopt splits used by
+        # this kernel. Apply the local injector fixes before running it.
+        injector_patch="$GITHUB_ACTION_PATH/0001-inject-legacy-4.14-fixes.patch"
+        if git -C vpnhide apply --check --whitespace=nowarn "$injector_patch" 2>/dev/null; then
+          git -C vpnhide apply --whitespace=nowarn "$injector_patch"
+        elif git -C vpnhide apply --reverse --check --whitespace=nowarn "$injector_patch" 2>/dev/null; then
+          echo "[-] VPNHide injector patch already applied, skipped."
+        else
+          echo "::error::VPNHide injector patch does not apply cleanly."
+          exit 1
+        fi
+
+        chmod +x vpnhide/kpatch/scripts/apply.sh
+
+        ./vpnhide/kpatch/scripts/apply.sh . "${{ inputs.profile }}"
+
+        # Enable the config flag in the target defconfig
+        echo "CONFIG_VPNHIDE=y" >> "./arch/${KERNEL_ARCH}/configs/${DEFCONFIG_NAME}"
+
+        echo "[+] Patched VPNHide for your kernel successfully."

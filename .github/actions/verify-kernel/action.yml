@@ -1,0 +1,113 @@
+name: Verify kernel build
+description: Verify the built Image and the selected KernelSU, SUSFS, NoMount, VPNHide, and fgetpriority features.
+
+runs:
+  using: composite
+  steps:
+    - name: Verify kernel build
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE/kernel"
+
+        if [[ "$KSU_VARIANT" == bakasu && "$ENABLE_SUSFS" == yes ]]; then
+          echo "Checking preinit and module blacklist integration..."
+          test -s "$OUT_DIR/arch/arm64/boot/Image"
+          test -s "$OUT_DIR/arch/arm64/boot/Image.gz"
+
+          test -s "$OUT_DIR/drivers/kernelsu/preinit/runner.elf"
+          "$TOOLCHAIN/bin/llvm-readelf" -h "$OUT_DIR/drivers/kernelsu/preinit/runner.elf" \
+            > "$RUNNER_TEMP/runner-elf-header.txt"
+          grep -q 'AArch64' "$RUNNER_TEMP/runner-elf-header.txt"
+          echo "preinit runner.elf is AArch64"
+
+          sh scripts/prepare_bakasu.sh --check
+          test -s "$OUT_DIR/drivers/kernelsu/feature/.module_blacklist.o.cmd"
+          if grep -q 'KSU_COMPAT_HAS_INSMOD_HOOK' \
+            "$OUT_DIR/drivers/kernelsu/feature/.module_blacklist.o.cmd"; then
+            echo '::error::Unexpected BakaSU kernel-module blacklist integration'
+            exit 1
+          fi
+
+          "$TOOLCHAIN/bin/llvm-nm" --defined-only "$OUT_DIR/vmlinux" \
+            > "$OUT_DIR/bakasu-symbols.txt"
+
+          for symbol in ksu_setup_preinit_file ksu_preinit_runner_start ksu_preinit_runner_end \
+            susfs_set_priority_uid_filter susfs_is_priority_uid_filtered \
+            susfs_set_sus_path_uid_filter susfs_parse_priority_app_strings \
+            susfs_parse_sus_path_app_strings susfs_add_sus_type \
+            susfs_add_sus_avd_allowed_by_type susfs_get_data_path; do
+            grep -q " $symbol$" "$OUT_DIR/bakasu-symbols.txt"
+          done
+
+          test -s "$OUT_DIR/drivers/kernelsu/feature/selinux_hide/.selinux_hide.o.cmd"
+          if grep -q 'KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE' \
+            "$OUT_DIR/drivers/kernelsu/feature/selinux_hide/.selinux_hide.o.cmd"; then
+            echo '::error::BakaSU selected the manual SUSFS SELinux hook mode'
+            exit 1
+          fi
+
+          "$TOOLCHAIN/bin/llvm-strings" "$OUT_DIR/arch/arm64/boot/Image" \
+            > "$OUT_DIR/kernel-strings.txt"
+          ksu_version="$(git -C KernelSU describe --tags --abbrev=0)-$(git -C KernelSU rev-parse --short=8 HEAD)"
+          grep -Fx -- "$ksu_version" "$OUT_DIR/kernel-strings.txt"
+          if grep -Fx -- "$ksu_version-dirty" \
+            "$OUT_DIR/kernel-strings.txt"; then
+            echo '::error::BakaSU version unexpectedly contains -dirty'
+            exit 1
+          fi
+
+          echo "preinit and init_module hooks are present in vmlinux"
+
+          grep -q '^CONFIG_KSU=y$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_KSU_SUSFS=y$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y$' "$OUT_DIR/.config"
+
+          echo "Kernel release: $(cat "$OUT_DIR/include/config/kernel.release")"
+          sha256sum \
+            "$OUT_DIR/arch/arm64/boot/Image" \
+            "$OUT_DIR/arch/arm64/boot/Image.gz"
+        fi
+
+        echo "Checking Image..."
+        test -s "$OUT_DIR/arch/arm64/boot/Image"
+        echo "Kernel release: $(cat "$OUT_DIR/include/config/kernel.release")"
+        if [[ "$ENABLE_SUSFS" == yes ]]; then
+          test -s "$OUT_DIR/fs/susfs.o"
+        else
+          test ! -e "$OUT_DIR/fs/susfs.o"
+        fi
+        if [[ "$INCLUDE_NOMOUNT" == yes ]]; then
+          test -s "$OUT_DIR/fs/nomount/nomount.o"
+        else
+          test ! -e "$OUT_DIR/fs/nomount/nomount.o"
+        fi
+        ls -lh "$OUT_DIR/arch/arm64/boot/Image"
+        sha256sum "$OUT_DIR/arch/arm64/boot/Image" | tee "$RUNNER_TEMP/image.sha256"
+        echo "Image size: $(stat -c%s "$OUT_DIR/arch/arm64/boot/Image") bytes"
+        file "$OUT_DIR/arch/arm64/boot/Image"
+
+        if [[ "$KSU_VARIANT" == ksunext && "$ENABLE_SUSFS" == yes ]]; then
+          symbols="$RUNNER_TEMP/ksunext-vmlinux-symbols.txt"
+          "$TOOLCHAIN/bin/llvm-nm" --defined-only "$OUT_DIR/vmlinux" > "$symbols"
+          for symbol in ksu_handle_sys_reboot susfs_init susfs_show_version \
+            susfs_show_variant susfs_get_enabled_features; do
+            if ! grep -q " $symbol$" "$symbols"; then
+              echo "::error::Missing KernelSU-Next SUSFS symbol: $symbol"
+              exit 1
+            fi
+          done
+        fi
+
+        if [[ "$VPNHIDE_ENABLE" == yes ]]; then
+          grep -Fxq 'CONFIG_VPNHIDE=y' "$OUT_DIR/.config"
+          test -s "$OUT_DIR/security/vpnhide/core.o"
+          echo "VPNHide is compiled into the kernel"
+        fi
+
+        if [[ "$FGETPRIORITY_ENABLE" == yes ]]; then
+          grep -Fxq 'CONFIG_FGETPRIORITY=y' "$OUT_DIR/.config"
+          test -L drivers/fgetpriority
+          grep -q "drivers/fgetpriority/Kconfig" drivers/Kconfig
+          echo "fgetpriority is compiled into the kernel"
+        fi

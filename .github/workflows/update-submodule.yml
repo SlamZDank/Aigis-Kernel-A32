@@ -71,9 +71,9 @@ jobs:
               ["bakasu", "ksunext", "none"][] as $variant
                 | ["5.10", "5.15"][] as $bpf
                 | ["no", "yes"][] as $susfs
-                | ["no", "yes"][] as $nomount
+                | [false, true][] as $nomount
                 | select($variant != "none" or $susfs == "no")
-                | select(($dependency == "nomount" and $nomount == "yes") or $dependency == $variant
+                | select(($dependency == "nomount" and $nomount) or $dependency == $variant
                     or ($dependency == "susfs" and $susfs == "yes"))
                 | {kernel_su: $variant, bpf_version: $bpf, enable_susfs: $susfs, include_nomount: $nomount}
             ]
@@ -85,7 +85,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   validate:
-    name: Validate ${{ matrix.kernel_su }} / BPF ${{ matrix.bpf_version }} / SUSFS ${{ matrix.enable_susfs }} / NoMount ${{ matrix.include_nomount }}
+    name: Validate ${{ matrix.kernel_su }} / BPF ${{ matrix.bpf_version }} / SUSFS ${{ matrix.enable_susfs }} / NoMount ${{ matrix.include_nomount && 'yes' || 'no' }}
     needs: prepare
     if: needs.prepare.outputs.revision != ''
     strategy:

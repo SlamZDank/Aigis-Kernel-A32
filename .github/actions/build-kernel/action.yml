@@ -1,0 +1,58 @@
+name: Build kernel
+description: Configure and compile the kernel, then assert the requested feature selection in the generated config.
+
+runs:
+  using: composite
+  steps:
+    - name: Build kernel
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE/kernel"
+        export ARCH="${KERNEL_ARCH}"
+        export ANDROID_MAJOR_VERSION=r
+        export CROSS_COMPILE="$TOOLCHAIN/bin/aarch64-linux-gnu-"
+        export CROSS_COMPILE_ARM32="$TOOLCHAIN/bin/arm-linux-gnueabi-"
+        export CC="$TOOLCHAIN/bin/clang"
+        export LD="$TOOLCHAIN/bin/ld.lld"
+        export OBJCOPY="$TOOLCHAIN/bin/llvm-objcopy"
+        export AS="$TOOLCHAIN/bin/llvm-as"
+        export NM="$TOOLCHAIN/bin/llvm-nm"
+        export STRIP="$TOOLCHAIN/bin/llvm-strip"
+        export OBJDUMP="$TOOLCHAIN/bin/llvm-objdump"
+        export READELF="$TOOLCHAIN/bin/llvm-readelf"
+        export KCFLAGS=' -w -pipe -O3'
+        export KCPPFLAGS=' -O3'
+        export CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+
+        make O="$OUT_DIR" -j"$(nproc)" "$DEFCONFIG_NAME"
+        grep -Fxq "CONFIG_LOCALVERSION=\"$KERNEL_LOCALVERSION\"" "$OUT_DIR/.config"
+        if [[ "$KSU_VARIANT" == none ]]; then
+          if grep -Eq '^CONFIG_KSU=[ym]$' "$OUT_DIR/.config"; then
+            echo '::error::KernelSU was unexpectedly enabled'
+            exit 1
+          fi
+        else
+          grep -Fxq 'CONFIG_KSU=y' "$OUT_DIR/.config"
+        fi
+        if [[ "$INCLUDE_NOMOUNT" == yes ]]; then
+          grep -Fxq 'CONFIG_NOMOUNT=y' "$OUT_DIR/.config"
+        elif grep -Eq '^CONFIG_NOMOUNT=[ym]$' "$OUT_DIR/.config"; then
+          echo '::error::NoMount was unexpectedly enabled'
+          exit 1
+        fi
+        if [[ "$ENABLE_SUSFS" == yes ]]; then
+          grep -Fxq 'CONFIG_KSU_SUSFS=y' "$OUT_DIR/.config"
+        elif grep -Eq '^CONFIG_KSU_SUSFS=[ym]$' "$OUT_DIR/.config"; then
+          echo '::error::SUSFS was unexpectedly enabled'
+          exit 1
+        fi
+
+        # The KernelSU preinit runner is compiled during Kbuild.
+        if [[ "$KSU_VARIANT" != none ]]; then
+          make O="$OUT_DIR" headers_install INSTALL_HDR_PATH="$OUT_DIR/usr"
+        fi
+
+        make O="$OUT_DIR" -j"$(nproc)" \
+          KCFLAGS=' -w -pipe -O3' \
+          CONFIG_SECTION_MISMATCH_WARN_ONLY=y 2>&1 | tee "$RUNNER_TEMP/build.log"

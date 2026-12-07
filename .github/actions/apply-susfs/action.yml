@@ -1,0 +1,37 @@
+name: Apply SUSFS patches
+description: Fetch the SUSFS core sources and apply the A32 SUSFS and KernelSU patch series.
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch SUSFS core and apply A32 patches
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE/kernel"
+        ci="$GITHUB_WORKSPACE/ci"
+        patches="$ci/patches/susfs"
+        git -C "$ci" submodule update --init --depth 1 -- SUSFS
+        echo "SUSFS source: $(git -C "$ci/SUSFS" rev-parse HEAD)"
+        upstream_patch="$ci/SUSFS/Patches/Patch/susfs_patch_to_4.14.patch"
+
+        # The A32 patch series provides the hooks for this kernel tree.
+        git apply --whitespace=nowarn \
+          --include=fs/susfs.c \
+          --include=include/linux/susfs.h \
+          --include=include/linux/susfs_def.h \
+          "$upstream_patch"
+        test -s fs/susfs.c
+        test -s include/linux/susfs.h
+        test -s include/linux/susfs_def.h
+
+        for patch in "$patches"/000[12]-*.patch; do
+          echo "Applying $(basename "$patch")"
+          git apply --whitespace=nowarn "$patch"
+        done
+        if [[ "$KSU_VARIANT" == bakasu ]]; then
+          git apply --whitespace=nowarn "$patches/0003-bakasu-kernel-hooks.patch"
+        else
+          git -C "$KSU_DIR" apply "$patches/0003-ksunext-susfs.patch"
+          git apply "$patches/0004-ksunext-kernel-hooks.patch"
+        fi

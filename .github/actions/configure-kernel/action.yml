@@ -1,0 +1,45 @@
+name: Configure kernel variant
+description: Apply the variant-specific defconfig options and export the kernel local version.
+
+runs:
+  using: composite
+  steps:
+    - name: Configure kernel variant
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE/kernel"
+        config="arch/${KERNEL_ARCH}/configs/${DEFCONFIG_NAME}"
+        kernel_name=$(sed -n 's/^CONFIG_LOCALVERSION="\(.*\)"$/\1/p' "$config")
+        if [[ "$BPF_VERSION" == 5.15 && "$ENABLE_SUSFS" == yes ]]; then
+          kernel_name=' Aigis - DEVIL'
+        elif [[ "$BPF_VERSION" == 5.10 && "$KSU_VARIANT" == ksunext ]]; then
+          kernel_name=' Aigis - SUN'
+        fi
+        test -n "$kernel_name"
+        scripts/config --file "$config" --set-str LOCALVERSION "$kernel_name"
+        if [[ "$INCLUDE_NOMOUNT" == yes ]]; then
+          scripts/config --file "$config" --enable NOMOUNT
+        else
+          scripts/config --file "$config" --disable NOMOUNT
+        fi
+        if [[ "$KSU_VARIANT" == none ]]; then
+          scripts/config --file "$config" --disable KSU --disable KSU_MANUAL_HOOK
+        else
+          scripts/config --file "$config" --enable KSU --enable KSU_MANUAL_HOOK
+        fi
+        if [[ "$ENABLE_SUSFS" == yes ]]; then
+          scripts/config --file "$config" --enable KSU_SUSFS \
+            --enable KSU_SUSFS_SUS_PATH --enable KSU_SUSFS_SUS_MOUNT \
+            --enable KSU_SUSFS_SUS_KSTAT --enable KSU_SUSFS_SPOOF_UNAME \
+            --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            --enable KSU_SUSFS_OPEN_REDIRECT --enable KSU_SUSFS_SUS_MAP \
+            --enable KSU_SUSFS_PRIORITY_UID_FILTER --disable KSU_SUSFS_ENABLE_LOG
+          if [[ "$KSU_VARIANT" == bakasu ]]; then
+            scripts/config --file "$config" --disable KSU_MANUAL_HOOK --disable KSU_TRACEPOINT_HOOK \
+              --disable KSU_MULTI_MANAGER_SUPPORT
+          fi
+        else
+          scripts/config --file "$config" --disable KSU_SUSFS
+        fi
+        echo "KERNEL_LOCALVERSION=$kernel_name" >> "$GITHUB_ENV"

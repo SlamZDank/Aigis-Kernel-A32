@@ -1,0 +1,41 @@
+name: Package AnyKernel ZIP
+description: Copy the built Image into the AnyKernel package, build the flashable ZIP, and write its checksum.
+
+runs:
+  using: composite
+  steps:
+    - name: Package AnyKernel ZIP
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE/kernel"
+        AK_DIR="$GITHUB_WORKSPACE/ci/AnyKernel"
+        test -d "$AK_DIR"
+        test -f "$AK_DIR/anykernel.sh"
+
+        # Clean previous Image in AnyKernel if any
+        rm -f "$AK_DIR/Image" "$AK_DIR/Image.gz" "$AK_DIR/dtbo.img" 2>/dev/null || true
+
+        # Copy only Image as requested
+        cp -v "$OUT_DIR/arch/arm64/boot/Image" "$AK_DIR/Image"
+        ls -lh "$AK_DIR/Image"
+
+        suffix=""
+        if [[ "$VPNHIDE_ENABLE" == yes ]]; then
+          suffix="${suffix}-vpnhide"
+        fi
+        if [[ "$FGETPRIORITY_ENABLE" == yes ]]; then
+          suffix="${suffix}-fgetpriority"
+        fi
+
+        zip_name="Aigis-${KSU_LABEL}-bpf-${BPF_VERSION}-${ENABLE_SUSFS}SuSFS${NOMOUNT_SUFFIX}${suffix}.zip"
+
+        mkdir -p "$GITHUB_WORKSPACE/dist"
+        (
+          cd "$AK_DIR"
+          zip -qr9 "$GITHUB_WORKSPACE/dist/$zip_name" . -x ".git/*" ".github/*" "README.md"
+        )
+
+        cd "$GITHUB_WORKSPACE/dist"
+        unzip -p "$zip_name" Image | cmp - "$AK_DIR/Image"
+        sha256sum "$zip_name" | tee "${zip_name}.sha256"

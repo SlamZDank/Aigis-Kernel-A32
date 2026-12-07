@@ -1,0 +1,41 @@
+name: Prepare selected dependencies
+description: Clone and patch the selected NoMount and KernelSU dependencies into the kernel tree.
+
+runs:
+  using: composite
+  steps:
+    - name: Clone and patch dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE/kernel"
+        ci="$GITHUB_WORKSPACE/ci"
+
+        # Clone into the kernel tree so Kbuild sees the expected source paths
+        # and has the dependency history it uses for version strings.
+        checkout_dependency() {
+          local name=$1 directory=$2 revision url branch
+          test "$(git -C "$ci" ls-tree HEAD -- "$name" | cut -d' ' -f1)" = 160000
+          revision=$(git -C "$ci" rev-parse ":$name")
+          url=$(git config --file "$ci/.gitmodules" --get "submodule.$name.url")
+          branch=$(git config --file "$ci/.gitmodules" --get "submodule.$name.branch")
+          git clone --no-checkout --single-branch --branch "$branch" "$url" "$directory"
+          if ! git -C "$directory" cat-file -e "$revision^{commit}"; then
+            git -C "$directory" fetch origin "$revision"
+          fi
+          git -C "$directory" checkout --detach "$revision"
+          git -C "$directory" submodule update --init --recursive
+          echo "$name source: $url@$revision"
+        }
+
+        if [[ "$INCLUDE_NOMOUNT" == yes ]]; then
+          checkout_dependency NoMount NoMount
+          git apply "$ci/patches/nomount/a32.patch"
+        fi
+        if [[ "$KSU_VARIANT" != none ]]; then
+          checkout_dependency "$KSU_SUBMODULE" "$KSU_DIR"
+          git apply --whitespace=nowarn "$ci/patches/kernelsu/$KSU_VARIANT.patch"
+          test "$(readlink drivers/kernelsu)" = "../$KSU_DIR/kernel"
+        fi
+        echo "Dependency pins: kernel-ci@$(git -C "$ci" rev-parse HEAD)"
+        echo "Kernel source: $KERNEL_REF@$(git rev-parse HEAD)"

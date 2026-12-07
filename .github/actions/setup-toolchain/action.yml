@@ -1,0 +1,130 @@
+name: Set up ZyC toolchain
+description: Restore or download the pinned ZyC clang toolchain, export it to PATH, and add CROSS_COMPILE wrappers.
+
+inputs:
+  toolchain_repo:
+    description: GitHub repository hosting the toolchain release.
+    required: true
+  toolchain_release:
+    description: Release tag to download.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Cache ZyC toolchain
+      id: cache-toolchain
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/zyc-clang
+        key: zyc-clang-${{ inputs.toolchain_repo }}-${{ inputs.toolchain_release }}
+        restore-keys: |
+          zyc-clang-${{ inputs.toolchain_repo }}-
+
+    - name: Download ZyC toolchain
+      if: steps.cache-toolchain.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TOOLCHAIN_REPO: ${{ inputs.toolchain_repo }}
+        TOOLCHAIN_RELEASE: ${{ inputs.toolchain_release }}
+      run: |
+        set -euo pipefail
+        release_json="$RUNNER_TEMP/zyc-release.json"
+        unpack="$RUNNER_TEMP/zyc-clang"
+        rm -rf "$unpack"
+        mkdir -p "$unpack"
+        api="https://api.github.com/repos/${TOOLCHAIN_REPO}/releases/tags/${TOOLCHAIN_RELEASE}"
+        echo "Resolving ZyC release assets: ${TOOLCHAIN_REPO}@${TOOLCHAIN_RELEASE}"
+        if ! curl --fail --location --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$api" -o "$release_json"; then
+          echo "::warning::Authenticated release lookup failed; retrying without auth."
+          curl --fail --location --retry 5 --retry-delay 2 --retry-all-errors \
+            -H "Accept: application/vnd.github+json" \
+            "$api" -o "$release_json"
+        fi
+        echo "Release assets:"
+        jq -r '.assets[] | "  \(.name)  \(.size) bytes"' "$release_json"
+        asset_name="$(
+          jq -r '
+            [.assets[]
+             | select(
+                 (.name | ascii_downcase | endswith(".tar.gz")) or
+                 (.name | ascii_downcase | endswith(".tgz")) or
+                 (.name | ascii_downcase | endswith(".tar.xz")) or
+                 (.name | ascii_downcase | endswith(".txz")) or
+                 (.name | ascii_downcase | endswith(".tar.zst")) or
+                 (.name | ascii_downcase | endswith(".tzst")) or
+                 (.name | ascii_downcase | endswith(".zip"))
+               )]
+            | sort_by(.size)
+            | reverse
+            | .[0].name // empty
+          ' "$release_json"
+        )"
+        asset_url="$(
+          jq -r --arg name "$asset_name" \
+            '.assets[] | select(.name == $name) | .browser_download_url' \
+            "$release_json"
+        )"
+        if [ -z "$asset_name" ] || [ -z "$asset_url" ]; then
+          echo "::error::No toolchain archive asset found in ZyC release."
+          exit 1
+        fi
+        echo "Selected toolchain asset: $asset_name"
+        archive="$RUNNER_TEMP/$asset_name"
+        echo "Downloading asset: $asset_name"
+        curl --fail --location --retry 5 --retry-delay 2 --retry-all-errors \
+          "$asset_url" -o "$archive"
+        ls -lh "$archive"
+        file "$archive"
+        case "$asset_name" in
+          *.zip)
+            unzip -q "$archive" -d "$unpack"
+            ;;
+          *.tar.zst|*.tzst)
+            tar --zstd --no-same-owner -xf "$archive" -C "$unpack"
+            ;;
+          *)
+            tar --no-same-owner -xf "$archive" -C "$unpack"
+            ;;
+        esac
+        echo "Extracted to $unpack"
+        find "$unpack" -maxdepth 3 -type d -print | head -n 20 || true
+
+    - name: Export toolchain to PATH
+      shell: bash
+      run: |
+        set -euo pipefail
+        unpack="$RUNNER_TEMP/zyc-clang"
+        clang_bin="$(find "$unpack" -path '*/bin/clang' -print -quit)"
+        if [ -z "$clang_bin" ]; then
+          echo "::error::Could not find bin/clang under $unpack"
+          find "$unpack" -maxdepth 5 -type f -name 'clang*' -print | head -n 20 || true
+          exit 1
+        fi
+        echo "Found clang: $clang_bin"
+        clang_real="$(readlink -f "$clang_bin")"
+        toolchain="$(dirname "$(dirname "$clang_bin")")"
+        echo "TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+        echo "$toolchain/bin" >> "$GITHUB_PATH"
+        echo "Resolved toolchain: $toolchain"
+        "$clang_real" --version | head -n 2 || true
+        "$toolchain/bin/ld.lld" --version | head -n 1
+        echo "Toolchain contents:"
+        ls -lh "$toolchain/bin" | head -n 20 || true
+        # ZyC clang provides clang/ld.lld but some scripts expect CROSS_COMPILE gcc wrapper with target
+        for p in aarch64-linux-gnu arm-linux-gnueabi; do
+          target=""
+          if [ "$p" = "aarch64-linux-gnu" ]; then target="aarch64-linux-gnu"; else target="arm-linux-gnueabi"; fi
+          if [ ! -x "$toolchain/bin/${p}-gcc" ]; then
+            echo "Creating wrapper $toolchain/bin/${p}-gcc -> clang --target=$target"
+            printf '#!/bin/sh\nexec clang --target=%s "$@"\n' "$target" > "$toolchain/bin/${p}-gcc"
+            chmod +x "$toolchain/bin/${p}-gcc"
+            printf '#!/bin/sh\nexec clang++ --target=%s "$@"\n' "$target" > "$toolchain/bin/${p}-g++"
+            chmod +x "$toolchain/bin/${p}-g++" 2>/dev/null || true
+          fi
+        done
+        ls -lh "$toolchain/bin/"*gcc* "$toolchain/bin/"*g++* 2>&1 | head -n 20 || true
