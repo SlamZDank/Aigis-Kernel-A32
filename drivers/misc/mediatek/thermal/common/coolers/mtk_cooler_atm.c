@@ -1751,7 +1751,9 @@ static int _adaptive_power_ppb
 	static int triggered, total_power;
 	int delta_power = 0;
 
-	if (curr_temp > TARGET_TJS[0] || cl_dev_adp_cpu_state_active == 1) {
+	if (curr_temp > TARGET_TJS[0] ||
+	    (triggered && curr_temp > (TARGET_TJS[0] - 3000)) ||
+	    cl_dev_adp_cpu_state_active == 1) {
 		tscpu_dprintk("%s %d %d %d %d %d %d %d\n", __func__,
 				PACKAGE_THETA_JA_RISE, PACKAGE_THETA_JA_FALL,
 				MINIMUM_BUDGET_CHANGE, MINIMUM_CPU_POWER,
