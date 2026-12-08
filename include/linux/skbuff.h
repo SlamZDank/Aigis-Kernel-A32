@@ -2897,6 +2897,19 @@ static inline void skb_frag_ref(struct sk_buff *skb, int f)
 }
 
 /**
+ * skb_frag_try_ref - take an addition reference on a paged fragment of an skb.
+ * @skb: the buffer
+ * @f: the fragment offset.
+ *
+ * Like skb_frag_ref(), but returns false if the reference count of the page
+ * is too high to take another reference.
+ */
+static inline bool __must_check skb_frag_try_ref(struct sk_buff *skb, int f)
+{
+	return try_get_page(skb_frag_page(&skb_shinfo(skb)->frags[f]));
+}
+
+/**
  * __skb_frag_unref - release a reference on a paged fragment.
  * @frag: the paged fragment
  *
