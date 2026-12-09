@@ -1,5 +1,5 @@
 name: Install build dependencies
-description: Install the kernel build dependencies and the libxml2 runtime shim required by the ZyC toolchain.
+description: Install the kernel build dependencies required by the ZyC toolchain.
 
 runs:
   using: composite
@@ -10,15 +10,9 @@ runs:
         set -euo pipefail
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
-          bc bison build-essential ca-certificates curl file flex git \
-          libelf-dev libssl-dev libncurses-dev jq lz4 pahole patch python3 unzip xz-utils zip zlib1g-dev zstd
+          bc bison build-essential ca-certificates cmake curl file flex git \
+          libelf-dev libssl-dev libncurses-dev libxml2 jq lz4 pahole patch python3 unzip xz-utils zip zlib1g-dev zstd
+        ldconfig -p | grep -q 'libxml2\.so\.2' \
+          || { echo '::error::libxml2.so.2 is missing on this runner image'; exit 1; }
         echo "pahole: $(command -v pahole)"
         pahole --version || true
-
-    - name: Provide libxml2.so.2 for ZyC lld
-      shell: bash
-      run: |
-        set -euo pipefail
-        sudo apt-get install -y libxml2-16
-        sudo ln -sf /usr/lib/x86_64-linux-gnu/libxml2.so.16 /usr/lib/x86_64-linux-gnu/libxml2.so.2
-        sudo ldconfig
