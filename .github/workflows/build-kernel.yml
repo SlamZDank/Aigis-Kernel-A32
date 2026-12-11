@@ -80,6 +80,9 @@ env:
   KSU_VARIANT: ${{ inputs.kernel_su }}
   KSU_LABEL: ${{ inputs.kernel_su == 'bakasu' && 'BakaSU' || (inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'No-KernelSU') }}
   BPF_VERSION: ${{ inputs.bpf_version }}
+  # The 5.15 backport carries the ksys_*() syscall-wrapper port, which moved the
+  # syscall bodies out of SYSCALL_DEFINE*(); its hook patches live in *-ksys files.
+  KSU_PATCH_SUFFIX: ${{ inputs.bpf_version == '5.15' && '-ksys' || '' }}
   ENABLE_SUSFS: ${{ inputs.kernel_su == 'none' && 'no' || inputs.enable_susfs }}
   INCLUDE_NOMOUNT: ${{ inputs.include_nomount && 'yes' || 'no' }}
   VPNHIDE_ENABLE: ${{ inputs.vpnhide && 'yes' || 'no' }}

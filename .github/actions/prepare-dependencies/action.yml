@@ -34,7 +34,7 @@ runs:
         fi
         if [[ "$KSU_VARIANT" != none ]]; then
           checkout_dependency "$KSU_SUBMODULE" "$KSU_DIR"
-          git apply --whitespace=nowarn "$ci/patches/kernelsu/$KSU_VARIANT.patch"
+          git apply --whitespace=nowarn "$ci/patches/kernelsu/$KSU_VARIANT${KSU_PATCH_SUFFIX:-}.patch"
           test "$(readlink drivers/kernelsu)" = "../$KSU_DIR/kernel"
         fi
         echo "Dependency pins: kernel-ci@$(git -C "$ci" rev-parse HEAD)"

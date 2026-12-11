@@ -30,7 +30,7 @@ runs:
           git apply --whitespace=nowarn "$patch"
         done
         if [[ "$KSU_VARIANT" == bakasu ]]; then
-          git apply --whitespace=nowarn "$patches/0003-bakasu-kernel-hooks.patch"
+          git apply --whitespace=nowarn "$patches/0003-bakasu-kernel-hooks${KSU_PATCH_SUFFIX:-}.patch"
         else
           git -C "$KSU_DIR" apply "$patches/0003-ksunext-susfs.patch"
           git apply "$patches/0004-ksunext-kernel-hooks.patch"
