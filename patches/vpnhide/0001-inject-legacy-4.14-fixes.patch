@@ -1,7 +1,7 @@
 diff --git a/kpatch/scripts/inject_legacy.py b/kpatch/scripts/inject_legacy.py
 --- a/kpatch/scripts/inject_legacy.py
 +++ b/kpatch/scripts/inject_legacy.py
-@@ -30,7 +30,7 @@
+@@ -30,7 +30,7 @@ def inject_bpf() -> None:
  
  
  def ipv6_route_show_function() -> str:
@@ -10,7 +10,7 @@ diff --git a/kpatch/scripts/inject_legacy.py b/kpatch/scripts/inject_legacy.py
      ip6_fib = common.read("net/ipv6/ip6_fib.c")
      # A BPF-iterator backport keeps ipv6_route_seq_show() as a dispatcher and
      # moves the proc renderer into the native function.
-@@ -39,6 +39,23 @@
+@@ -39,6 +39,23 @@ def ipv6_route_show_function() -> str:
      return "ipv6_route_seq_show"
  
  
@@ -34,7 +34,7 @@ diff --git a/kpatch/scripts/inject_legacy.py b/kpatch/scripts/inject_legacy.py
  def inject_filters(profile: str) -> None:
      specs = [
          ("net/core/fib_rules.c", "fib_nl_fill_rule", "\tnlh = nlmsg_put(",
-@@ -88,34 +105,81 @@
+@@ -88,34 +105,81 @@ def inject_filters(profile: str) -> None:
               "vpnhide_should_hide_dev(_dev)"),
          ]
      elif profile == "upstream-4.14":
@@ -130,7 +130,7 @@ diff --git a/kpatch/scripts/inject_legacy.py b/kpatch/scripts/inject_legacy.py
               "vpnhide_should_hide_dev(_dev)"),
          ]
      for spec in specs:
-@@ -162,8 +226,13 @@
+@@ -162,8 +226,13 @@ def inject_socket_adjacent_414() -> None:
      )
      rel = "net/ipv6/af_inet6.c"
      common.ensure_include(rel)
@@ -145,29 +145,83 @@ diff --git a/kpatch/scripts/inject_legacy.py b/kpatch/scripts/inject_legacy.py
          "#ifdef CONFIG_VPNHIDE\n\t{\n"
          "\t\tint _r = vpnhide_inet6_bind_ll(sk, uaddr, addr_len);\n"
          "\t\tif (_r)\n\t\t\treturn _r;\n"
-@@ -176,6 +245,7 @@
+@@ -172,12 +241,28 @@ def inject_socket_adjacent_414() -> None:
+     )
+ 
+ 
++def socket_syscall_function(source: str, name: str) -> str:
++    """Return the __sys_* helper when the tree split the syscall body."""
++    return f"__sys_{name}" if f"__sys_{name}(" in source else name
++
++
+ def inject_socket_414() -> None:
      """Inject socket syscall hooks for the pre-__sys_* 4.14 implementation."""
      rel = "net/socket.c"
      common.ensure_include(rel)
 +    socket_source = common.read(rel)
++    # Later 4.14 backports thin the SYSCALL_DEFINE*() entrypoints down to
++    # wrappers around __sys_*() helpers.  Hook whichever function owns the
++    # body, matching the existing setsockopt/getsockopt handling.
++    bind_function = socket_syscall_function(socket_source, "bind")
++    listen_function = socket_syscall_function(socket_source, "listen")
++    connect_function = socket_syscall_function(socket_source, "connect")
++    getsockname_function = socket_syscall_function(socket_source, "getsockname")
++    getpeername_function = socket_syscall_function(socket_source, "getpeername")
++    setsockopt_function = socket_syscall_function(socket_source, "setsockopt")
++    getsockopt_function = socket_syscall_function(socket_source, "getsockopt")
      common.replace_in_function(
-         rel, "bind",
+-        rel, "bind",
++        rel, bind_function,
          "\t\t\tif (!err)\n"
-@@ -235,16 +305,18 @@
-         "\t\t}",
+         "\t\t\t\terr = sock->ops->bind(sock,\n"
+         "\t\t\t\t\t\t      (struct sockaddr *)\n"
+@@ -194,7 +279,7 @@ def inject_socket_414() -> None:
+         marker="vpnhide_bind_post",
+     )
+     common.replace_in_function(
+-        rel, "listen",
++        rel, listen_function,
+         "\t\tif (!err)\n\t\t\terr = sock->ops->listen(sock, backlog);",
+         "\t\tif (!err) {\n"
+         "\t\t\terr = sock->ops->listen(sock, backlog);\n"
+@@ -203,7 +288,7 @@ def inject_socket_414() -> None:
+         marker="vpnhide_listen_post",
+     )
+     common.replace_in_function(
+-        rel, "connect",
++        rel, connect_function,
+         "\terr = sock->ops->connect(sock, (struct sockaddr *)&address, addrlen,\n"
+         "\t\t\t\t sock->file->f_flags);",
+         "#ifdef CONFIG_VPNHIDE\n"
+@@ -215,14 +300,14 @@ def inject_socket_414() -> None:
+         marker="vpnhide_connect_pre",
+     )
+     common.insert_in_function(
+-        rel, "getsockname", "\terr = move_addr_to_user(&address, len, usockaddr, usockaddr_len);",
++        rel, getsockname_function, "\terr = move_addr_to_user(&address, len, usockaddr, usockaddr_len);",
+         "#ifdef CONFIG_VPNHIDE\n"
+         "\tvpnhide_getname(sock, (struct sockaddr *)&address, 0, &err);\n"
+         "#endif\n",
+         marker="vpnhide_getname(sock, (struct sockaddr *)&address, 0,",
+     )
+     common.replace_in_function(
+-        rel, "getpeername",
++        rel, getpeername_function,
+         "\t\tif (!err)\n"
+         "\t\t\terr = move_addr_to_user(&address, len, usockaddr,\n"
+         "\t\t\t\t\t\tusockaddr_len);",
+@@ -236,7 +321,7 @@ def inject_socket_414() -> None:
          marker="vpnhide_getname(sock, (struct sockaddr *)&address, 1,",
      )
-+    setsockopt_function = "__sys_setsockopt" if "__sys_setsockopt(" in socket_source else "setsockopt"
      common.insert_in_function(
 -        rel, "setsockopt", "\tif (sock != NULL) {",
 +        rel, setsockopt_function, "\tif (sock != NULL) {",
          "\n#ifdef CONFIG_VPNHIDE\n\t\t{\n"
          "\t\t\tint _vret = vpnhide_setsockopt_sock(sock, level, optname, optval, optlen);\n"
          "\t\t\tif (_vret) {\n\t\t\t\terr = (_vret > 0) ? 0 : _vret;\n"
-         "\t\t\t\tgoto out_put;\n\t\t\t}\n\t\t}\n#endif\n",
+@@ -244,7 +329,7 @@ def inject_socket_414() -> None:
          before=False, marker="vpnhide_setsockopt_sock",
      )
-+    getsockopt_function = "__sys_getsockopt" if "__sys_getsockopt(" in socket_source else "getsockopt"
      common.insert_in_function(
 -        rel, "getsockopt", "out_put:",
 +        rel, getsockopt_function, "out_put:",
