@@ -4774,10 +4774,11 @@ BPF_CALL_1(bpf_sys_close, u32, fd)
 	/*
 	 * A syscall program must not call this helper while an fdget()/fdput()
 	 * pair is active. It is intended for the syscall-program test-run path.
-	 * The 4.14 vendor tree exposes sys_close(), rather than v5.15's
-	 * close_fd(), for this operation.
+	 * The ksys_close() wrapper now provided by the syscall-wrapper port is
+	 * the 4.14 equivalent of v5.15's close_fd(): it returns the raw
+	 * __close_fd() error without sys_close()'s restart translation.
 	 */
-	return sys_close(fd);
+	return ksys_close(fd);
 }
 
 static const struct bpf_func_proto bpf_sys_close_proto = {
