@@ -14,6 +14,7 @@
 #include "wacom_wac.h"
 #include "wacom.h"
 #include <linux/input/mt.h>
+#include <linux/rcupdate.h>
 
 #define WAC_MSG_RETRIES		5
 #define WAC_CMD_RETRIES		10
@@ -708,9 +709,7 @@ static void wacom_release_shared_data(struct kref *kref)
 	struct wacom_hdev_data *data =
 		container_of(kref, struct wacom_hdev_data, kref);
 
-	mutex_lock(&wacom_udev_list_lock);
 	list_del(&data->list);
-	mutex_unlock(&wacom_udev_list_lock);
 
 	kfree(data);
 }
@@ -725,12 +724,20 @@ static void wacom_remove_shared_data(void *res)
 		data = container_of(wacom_wac->shared, struct wacom_hdev_data,
 				    shared);
 
-		if (wacom_wac->shared->touch == wacom->hdev)
+		mutex_lock(&wacom_udev_list_lock);
+		if (wacom_wac->shared->touch == wacom->hdev) {
 			wacom_wac->shared->touch = NULL;
-		else if (wacom_wac->shared->pen == wacom->hdev)
+			rcu_assign_pointer(wacom_wac->shared->touch_input, NULL);
+		} else if (wacom_wac->shared->pen == wacom->hdev) {
 			wacom_wac->shared->pen = NULL;
+		}
+		mutex_unlock(&wacom_udev_list_lock);
 
-		kref_put(&data->kref, wacom_release_shared_data);
+		synchronize_rcu();
+
+		if (kref_put_mutex(&data->kref, wacom_release_shared_data,
+				   &wacom_udev_list_lock))
+			mutex_unlock(&wacom_udev_list_lock);
 		wacom_wac->shared = NULL;
 	}
 }
@@ -2134,9 +2141,19 @@ static void wacom_release_resources(struct wacom *wacom)
 
 static void wacom_set_shared_values(struct wacom_wac *wacom_wac)
 {
-	if (wacom_wac->features.device_type & WACOM_DEVICETYPE_TOUCH) {
+	struct wacom *wacom = container_of(wacom_wac, struct wacom,
+					   wacom_wac);
+	struct input_dev *touch_input;
+
+	mutex_lock(&wacom_udev_list_lock);
+
+	if ((wacom_wac->features.device_type & WACOM_DEVICETYPE_TOUCH) &&
+	    (wacom_wac->shared->touch == wacom->hdev ||
+	     !wacom_wac->shared->touch)) {
 		wacom_wac->shared->type = wacom_wac->features.type;
-		wacom_wac->shared->touch_input = wacom_wac->touch_input;
+		wacom_wac->shared->touch = wacom->hdev;
+		rcu_assign_pointer(wacom_wac->shared->touch_input,
+				   wacom_wac->touch_input);
 	}
 
 	if (wacom_wac->has_mute_touch_switch) {
@@ -2144,12 +2161,15 @@ static void wacom_set_shared_values(struct wacom_wac *wacom_wac)
 		wacom_wac->shared->is_touch_on = true;
 	}
 
-	if (wacom_wac->shared->has_mute_touch_switch &&
-	    wacom_wac->shared->touch_input) {
-		set_bit(EV_SW, wacom_wac->shared->touch_input->evbit);
-		input_set_capability(wacom_wac->shared->touch_input, EV_SW,
-				     SW_MUTE_DEVICE);
+	touch_input = rcu_dereference_protected(
+		wacom_wac->shared->touch_input,
+		lockdep_is_held(&wacom_udev_list_lock));
+	if (wacom_wac->shared->has_mute_touch_switch && touch_input) {
+		set_bit(EV_SW, touch_input->evbit);
+		input_set_capability(touch_input, EV_SW, SW_MUTE_DEVICE);
 	}
+
+	mutex_unlock(&wacom_udev_list_lock);
 }
 
 static int wacom_parse_and_register(struct wacom *wacom, bool wireless)
