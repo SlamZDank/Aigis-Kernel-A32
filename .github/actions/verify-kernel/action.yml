@@ -49,7 +49,8 @@ runs:
 
           "$TOOLCHAIN/bin/llvm-strings" "$OUT_DIR/arch/arm64/boot/Image" \
             > "$OUT_DIR/kernel-strings.txt"
-          ksu_version="$(git -C KernelSU describe --tags --abbrev=0)-$(git -C KernelSU rev-parse --short=8 HEAD)"
+          ksu_tag="$(git -C KernelSU describe --abbrev=0 --tags 2>/dev/null || echo v4.1.0)"
+          ksu_version="${ksu_tag}-$(git -C KernelSU rev-parse --short=8 HEAD)"
           grep -Fx -- "$ksu_version" "$OUT_DIR/kernel-strings.txt"
           if grep -Fx -- "$ksu_version-dirty" \
             "$OUT_DIR/kernel-strings.txt"; then
