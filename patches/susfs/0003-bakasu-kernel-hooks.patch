@@ -1,10 +1,5 @@
-Subject: [PATCH] Wire A32 SUSFS into upstream BakaSU
-
-Keep the A32 preinit and inline hook integration from 7dd65a14b2ea in the
-parent kernel. BakaSU itself stays at its unmodified gitlink revision.
-
 diff --git a/drivers/input/input.c b/drivers/input/input.c
-index 865bf6a47d3e6b4929009829a75557561cc60d1b..e9689b15adc57e57be77faad6e002d7b786dd6ea 100644
+index 865bf6a47d3e..e9689b15adc5 100644
 --- a/drivers/input/input.c
 +++ b/drivers/input/input.c
 @@ -377,17 +377,20 @@ static int input_get_disposition(struct input_dev *dev,
@@ -33,7 +28,7 @@ index 865bf6a47d3e6b4929009829a75557561cc60d1b..e9689b15adc57e57be77faad6e002d7b
  
 diff --git a/fs/bakasu_preinit.h b/fs/bakasu_preinit.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c9e107f9917f6003e4a23cfdfe53a4a36090310b
+index 000000000000..c9e107f9917f
 --- /dev/null
 +++ b/fs/bakasu_preinit.h
 @@ -0,0 +1,60 @@
@@ -98,7 +93,7 @@ index 0000000000000000000000000000000000000000..c9e107f9917f6003e4a23cfdfe53a4a3
 +
 +#endif
 diff --git a/fs/exec.c b/fs/exec.c
-index 2b8cc2167edc1ebf7757368ab869acd4381e5239..e671a477532c2902413f316d9db7a7f509a188ef 100644
+index 2b8cc2167edc..e671a477532c 100644
 --- a/fs/exec.c
 +++ b/fs/exec.c
 @@ -62,6 +62,9 @@
@@ -280,7 +275,7 @@ index 2b8cc2167edc1ebf7757368ab869acd4381e5239..e671a477532c2902413f316d9db7a7f5
  	const char __user *const __user *__argv,
  	const char __user *const __user *__envp)
 diff --git a/fs/open.c b/fs/open.c
-index 5d562e5a4272022ffe1527c3e42c57df33535d44..4dc4d73d677794c57f10ae4d1e53c2033fbd0346 100644
+index 0a89ea482b49..8b273499e3c9 100644
 --- a/fs/open.c
 +++ b/fs/open.c
 @@ -31,6 +31,9 @@
@@ -293,20 +288,14 @@ index 5d562e5a4272022ffe1527c3e42c57df33535d44..4dc4d73d677794c57f10ae4d1e53c203
  
  #include "internal.h"
  
-@@ -353,16 +356,19 @@ SYSCALL_DEFINE4(fallocate, int, fd, int, mode, loff_t, offset, loff_t, len)
- 	}
- 	return error;
+@@ -359,10 +362,13 @@ SYSCALL_DEFINE4(fallocate, int, fd, int, mode, loff_t, offset, loff_t, len)
+ 	return ksys_fallocate(fd, mode, offset, len);
  }
+ 
 -#ifdef CONFIG_KSU_MANUAL_HOOK
 -__attribute__((hot)) 
 -extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,
 -				int *mode, int *flags);
--#endif
- /*
-  * access() needs to use the real uid/gid, not the effective uid/gid.
-  * We do this by temporarily clearing all FS-related capabilities and
-  * switching the fsuid/fsgid around to the real ones.
-  */
 +#ifdef CONFIG_KSU_SUSFS
 +extern struct static_key_true ksu_su_compat_enabled;
 +extern bool __ksu_is_allow_uid_for_current(uid_t uid);
@@ -314,11 +303,10 @@ index 5d562e5a4272022ffe1527c3e42c57df33535d44..4dc4d73d677794c57f10ae4d1e53c203
 +             int *flags);
 +extern int filename_lookup(int dfd, struct filename *name, unsigned flags,
 +				struct path *path, struct path *root);
-+#endif
- SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
- {
- 	const struct cred *old_cred;
-@@ -372,9 +378,10 @@ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+ #endif
+ /*
+  * access() needs to use the real uid/gid, not the effective uid/gid.
+@@ -378,9 +384,10 @@ long do_faccessat(int dfd, const char __user *filename, int mode)
  	struct vfsmount *mnt;
  	int res;
  	unsigned int lookup_flags = LOOKUP_FOLLOW;
@@ -331,7 +319,7 @@ index 5d562e5a4272022ffe1527c3e42c57df33535d44..4dc4d73d677794c57f10ae4d1e53c203
  	if (mode & ~S_IRWXO)	/* where's F_OK, X_OK, W_OK, R_OK? */
  		return -EINVAL;
  
-@@ -416,7 +423,23 @@ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+@@ -422,7 +429,23 @@ long do_faccessat(int dfd, const char __user *filename, int mode)
  
  	old_cred = override_creds(override_cred);
  retry:
@@ -356,10 +344,10 @@ index 5d562e5a4272022ffe1527c3e42c57df33535d44..4dc4d73d677794c57f10ae4d1e53c203
  		goto out;
  
 diff --git a/fs/read_write.c b/fs/read_write.c
-index 82ecadc17a28012553eab2755e552af19609a491..251a5ef22b8b4c20d1c9289cdd43b9a07e92eefa 100644
+index 18c2d7fe7ba7..12921c655b9e 100644
 --- a/fs/read_write.c
 +++ b/fs/read_write.c
-@@ -589,11 +589,20 @@ static inline void file_pos_write(struct file *file, loff_t pos)
+@@ -594,11 +594,19 @@ static inline void file_pos_write(struct file *file, loff_t pos)
  		file->f_pos = pos;
  }
  
@@ -367,12 +355,11 @@ index 82ecadc17a28012553eab2755e552af19609a491..251a5ef22b8b4c20d1c9289cdd43b9a0
 +#include <linux/susfs_ksu.h>
 +extern struct static_key_true ksu_is_init_rc_hook_enabled;
 +#endif
- SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+ ssize_t ksys_read(unsigned int fd, char __user *buf, size_t count)
  {
  	struct fd f = fdget_pos(fd);
  	ssize_t ret = -EBADF;
  
-+
 +#ifdef CONFIG_KSU
 +	if (static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
 +		ksu_handle_sys_read(fd, &buf, &count);
@@ -380,7 +367,7 @@ index 82ecadc17a28012553eab2755e552af19609a491..251a5ef22b8b4c20d1c9289cdd43b9a0
  	if (f.file) {
  		loff_t pos = file_pos_read(f.file);
  		ret = vfs_read(f.file, buf, count, &pos);
-@@ -653,7 +662,7 @@ SYSCALL_DEFINE4(pwrite64, unsigned int, fd, const char __user *, buf,
+@@ -674,7 +682,7 @@ ssize_t ksys_pwrite64(unsigned int fd, const char __user *buf,
  	f = fdget(fd);
  	if (f.file) {
  		ret = -ESPIPE;
@@ -390,7 +377,7 @@ index 82ecadc17a28012553eab2755e552af19609a491..251a5ef22b8b4c20d1c9289cdd43b9a0
  		fdput(f);
  	}
 diff --git a/fs/stat.c b/fs/stat.c
-index e1745580dbe65f31509153b6ac2a999e52c3631f..0de8bffdb55ccaefd83e8bd372c334b0d26fd26c 100644
+index 96d16bb2530a..561628e60daa 100644
 --- a/fs/stat.c
 +++ b/fs/stat.c
 @@ -25,6 +25,14 @@
@@ -504,7 +491,7 @@ index e1745580dbe65f31509153b6ac2a999e52c3631f..0de8bffdb55ccaefd83e8bd372c334b0
  	return error;
  }
  
-@@ -540,11 +554,6 @@ SYSCALL_DEFINE2(fstat64, unsigned long, fd, struct stat64 __user *, statbuf)
+@@ -535,11 +549,6 @@ SYSCALL_DEFINE2(lstat64, const char __user *, filename,
  
  	if (!error)
  		error = cp_new_stat64(&stat, statbuf);
@@ -516,7 +503,7 @@ index e1745580dbe65f31509153b6ac2a999e52c3631f..0de8bffdb55ccaefd83e8bd372c334b0
  	return error;
  }
  
-@@ -553,9 +562,6 @@ SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,
+@@ -559,9 +568,6 @@ SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,
  {
  	struct kstat stat;
  	int error;
@@ -526,7 +513,7 @@ index e1745580dbe65f31509153b6ac2a999e52c3631f..0de8bffdb55ccaefd83e8bd372c334b0
  	error = vfs_fstatat(dfd, filename, &stat, flag);
  	if (error)
  		return error;
-@@ -711,11 +717,6 @@ COMPAT_SYSCALL_DEFINE2(newfstat, unsigned int, fd,
+@@ -717,11 +723,6 @@ COMPAT_SYSCALL_DEFINE2(newfstat, unsigned int, fd,
  
  	if (!error)
  		error = cp_compat_stat(&stat, statbuf);
@@ -540,7 +527,7 @@ index e1745580dbe65f31509153b6ac2a999e52c3631f..0de8bffdb55ccaefd83e8bd372c334b0
  #endif
 diff --git a/include/linux/susfs_ksu.h b/include/linux/susfs_ksu.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..da70d7c26c4504211bd3f0c2b39193431bc90ff9
+index 000000000000..da70d7c26c45
 --- /dev/null
 +++ b/include/linux/susfs_ksu.h
 @@ -0,0 +1,28 @@
@@ -573,7 +560,7 @@ index 0000000000000000000000000000000000000000..da70d7c26c4504211bd3f0c2b3919343
 +#endif
 +#endif
 diff --git a/kernel/reboot.c b/kernel/reboot.c
-index bb28dc9085d4c3bdfedf5b0cc3c4c232a4bf94b2..fd1131e1238f096a6e4886737d697b570623c2d5 100644
+index bb28dc9085d4..fd1131e1238f 100644
 --- a/kernel/reboot.c
 +++ b/kernel/reboot.c
 @@ -282,18 +282,25 @@ static DEFINE_MUTEX(reboot_mutex);
@@ -607,10 +594,10 @@ index bb28dc9085d4c3bdfedf5b0cc3c4c232a4bf94b2..fd1131e1238f096a6e4886737d697b57
  	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
  		return -EPERM;
 diff --git a/kernel/sys.c b/kernel/sys.c
-index a65164c8a12a00fdd2ed7a99ad26580ea955d66c..3f9a178ee546aa070847e6389ffe9593a6dd915e 100644
+index 764a128ca5b1..4706068d8dd5 100644
 --- a/kernel/sys.c
 +++ b/kernel/sys.c
-@@ -610,6 +610,10 @@ error:
+@@ -632,6 +632,10 @@ SYSCALL_DEFINE1(setuid, uid_t, uid)
   * This function implements a generic ability to update ruid, euid,
   * and suid.  This allows you to implement the 4.4 compatible seteuid().
   */
@@ -618,10 +605,10 @@ index a65164c8a12a00fdd2ed7a99ad26580ea955d66c..3f9a178ee546aa070847e6389ffe9593
 +extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);
 +#endif
 +
- SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)
+ long __sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
  {
  	struct user_namespace *ns = current_user_ns();
-@@ -668,6 +672,11 @@ SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)
+@@ -690,6 +694,11 @@ long __sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
  	if (retval < 0)
  		goto error;
  
@@ -634,7 +621,7 @@ index a65164c8a12a00fdd2ed7a99ad26580ea955d66c..3f9a178ee546aa070847e6389ffe9593
  
  error:
 diff --git a/scripts/Makefile.build b/scripts/Makefile.build
-index 3640429e9317cb8c4e231bba1aede8937a545449..f5bd9eebb1ff20162ed8cb7f3811081a0d4dbfac 100644
+index 3640429e9317..f5bd9eebb1ff 100644
 --- a/scripts/Makefile.build
 +++ b/scripts/Makefile.build
 @@ -44,6 +44,13 @@ kbuild-dir := $(if $(filter /%,$(src)),$(src),$(srctree)/$(src))
@@ -653,7 +640,7 @@ index 3640429e9317cb8c4e231bba1aede8937a545449..f5bd9eebb1ff20162ed8cb7f3811081a
          ifneq ("$(save-cflags)","$(CFLAGS)")
 diff --git a/scripts/bakasu_preinit.mk b/scripts/bakasu_preinit.mk
 new file mode 100644
-index 0000000000000000000000000000000000000000..90d8760afda423f64bc25de106a1b848716222a3
+index 000000000000..90d8760afda4
 --- /dev/null
 +++ b/scripts/bakasu_preinit.mk
 @@ -0,0 +1,11 @@
@@ -670,7 +657,7 @@ index 0000000000000000000000000000000000000000..90d8760afda423f64bc25de106a1b848
 +endif
 diff --git a/scripts/prepare_bakasu.sh b/scripts/prepare_bakasu.sh
 new file mode 100644
-index 0000000000000000000000000000000000000000..87ecdec86c62ab5bcf04744edbdc9b36133eb078
+index 000000000000..87ecdec86c62
 --- /dev/null
 +++ b/scripts/prepare_bakasu.sh
 @@ -0,0 +1,119 @@
