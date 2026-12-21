@@ -11,9 +11,11 @@ runs:
         cd "$GITHUB_WORKSPACE/kernel"
         export ARCH="${KERNEL_ARCH}"
         export ANDROID_MAJOR_VERSION=r
+        # BPF 5.15 derives CC, LD and the other tools from CROSS_COMPILE (its -gcc
+        # is a clang wrapper, see setup-toolchain). BPF 5.10 uses the exports below.
         export CROSS_COMPILE="$TOOLCHAIN/bin/aarch64-linux-gnu-"
         export CROSS_COMPILE_ARM32="$TOOLCHAIN/bin/arm-linux-gnueabi-"
-        export CC="$TOOLCHAIN/bin/clang"
+        export CC="${KERNEL_CC_LAUNCHER:+$KERNEL_CC_LAUNCHER }$TOOLCHAIN/bin/clang"
         export LD="$TOOLCHAIN/bin/ld.lld"
         export OBJCOPY="$TOOLCHAIN/bin/llvm-objcopy"
         export AS="$TOOLCHAIN/bin/llvm-as"
@@ -56,3 +58,4 @@ runs:
         make O="$OUT_DIR" -j"$(nproc)" \
           KCFLAGS=' -w -pipe -O3' \
           CONFIG_SECTION_MISMATCH_WARN_ONLY=y 2>&1 | tee "$RUNNER_TEMP/build.log"
+        ccache --show-stats

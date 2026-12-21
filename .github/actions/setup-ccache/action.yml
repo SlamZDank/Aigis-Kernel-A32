@@ -1,0 +1,45 @@
+name: Set up ccache
+description: Restore the compiler cache shared by all variants of a BPF branch and route the clang wrappers through ccache.
+
+inputs:
+  bpf_version:
+    description: BPF version, used to keep one cache per kernel branch.
+    required: true
+  toolchain_release:
+    description: Toolchain release tag. Objects from other releases are never reused.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve kernel commit
+      id: kernel
+      shell: bash
+      run: echo "commit=$(git -C "$GITHUB_WORKSPACE/kernel" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+    # A cache is saved once per kernel commit, by the first variant to finish.
+    # Later commits start from the newest cache of the same branch.
+    - name: Cache compiled objects
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/ccache
+        key: ccache-bpf-${{ inputs.bpf_version }}-${{ inputs.toolchain_release }}-${{ steps.kernel.outputs.commit }}
+        restore-keys: |
+          ccache-bpf-${{ inputs.bpf_version }}-${{ inputs.toolchain_release }}-
+
+    - name: Enable ccache
+      shell: bash
+      env:
+        TOOLCHAIN_RELEASE: ${{ inputs.toolchain_release }}
+      run: |
+        set -euo pipefail
+        {
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+          echo "CCACHE_MAXSIZE=1G"
+          # Identify the compiler by release instead of file time and size.
+          echo "CCACHE_COMPILERCHECK=string:$TOOLCHAIN_RELEASE"
+          # Read by the wrappers from setup-toolchain.
+          echo "KERNEL_CC_LAUNCHER=ccache"
+        } >> "$GITHUB_ENV"
+        ccache --version | head -n 1
+        CCACHE_DIR="$RUNNER_TEMP/ccache" ccache --zero-stats

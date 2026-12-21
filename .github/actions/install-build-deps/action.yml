@@ -10,7 +10,7 @@ runs:
         set -euo pipefail
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
-          bc bison build-essential ca-certificates cmake curl file flex git \
+          bc bison build-essential ca-certificates ccache cmake curl file flex git \
           libelf-dev libssl-dev libncurses-dev libxml2 jq lz4 pahole patch python3 unzip xz-utils zip zlib1g-dev zstd
         ldconfig -p | grep -q 'libxml2\.so\.2' \
           || { echo '::error::libxml2.so.2 is missing on this runner image'; exit 1; }

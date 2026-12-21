@@ -113,16 +113,19 @@ runs:
         "$toolchain/bin/ld.lld" --version | head -n 1
         echo "Toolchain contents:"
         ls -lh "$toolchain/bin" | head -n 20 || true
-        # ZyC clang provides clang/ld.lld but some scripts expect CROSS_COMPILE gcc wrapper with target
-        for p in aarch64-linux-gnu arm-linux-gnueabi; do
-          target=""
-          if [ "$p" = "aarch64-linux-gnu" ]; then target="aarch64-linux-gnu"; else target="arm-linux-gnueabi"; fi
-          if [ ! -x "$toolchain/bin/${p}-gcc" ]; then
-            echo "Creating wrapper $toolchain/bin/${p}-gcc -> clang --target=$target"
-            printf '#!/bin/sh\nexec clang --target=%s "$@"\n' "$target" > "$toolchain/bin/${p}-gcc"
-            chmod +x "$toolchain/bin/${p}-gcc"
-            printf '#!/bin/sh\nexec clang++ --target=%s "$@"\n' "$target" > "$toolchain/bin/${p}-g++"
-            chmod +x "$toolchain/bin/${p}-g++" 2>/dev/null || true
-          fi
+        # ZyC clang provides clang/ld.lld but the kernel Makefile expects a
+        # CROSS_COMPILE gcc. Wrappers restored with the toolchain cache are
+        # rewritten so they always match this file; real binaries are kept.
+        # KERNEL_CC_LAUNCHER is empty unless setup-ccache sets it.
+        for target in aarch64-linux-gnu arm-linux-gnueabi; do
+          for tool in gcc:clang g++:clang++; do
+            wrapper="$toolchain/bin/$target-${tool%%:*}"
+            if [ -x "$wrapper" ] && ! head -n 1 "$wrapper" | grep -aqx '#!/bin/sh'; then
+              continue
+            fi
+            echo "Creating wrapper $wrapper -> ${tool##*:} --target=$target"
+            printf '#!/bin/sh\nexec $KERNEL_CC_LAUNCHER %s --target=%s "$@"\n' "${tool##*:}" "$target" > "$wrapper"
+            chmod +x "$wrapper"
+          done
         done
         ls -lh "$toolchain/bin/"*gcc* "$toolchain/bin/"*g++* 2>&1 | head -n 20 || true

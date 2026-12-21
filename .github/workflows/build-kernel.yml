@@ -153,6 +153,12 @@ jobs:
           toolchain_repo: ${{ env.TOOLCHAIN_REPO }}
           toolchain_release: ${{ env.TOOLCHAIN_RELEASE }}
 
+      - name: Set up ccache
+        uses: $/.github/actions/setup-ccache
+        with:
+          bpf_version: ${{ env.BPF_VERSION }}
+          toolchain_release: ${{ env.TOOLCHAIN_RELEASE }}
+
       - name: Prepare selected dependencies
         uses: $/.github/actions/prepare-dependencies
 
