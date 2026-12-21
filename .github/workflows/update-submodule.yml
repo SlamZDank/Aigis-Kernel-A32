@@ -36,7 +36,7 @@ jobs:
 
     steps:
       - name: Checkout kernel-ci
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -113,7 +113,7 @@ jobs:
 
     steps:
       - name: Checkout the validated base
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
 

@@ -106,7 +106,7 @@ jobs:
 
     steps:
       - name: Checkout CI dependency pins and patches
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: ci
@@ -138,7 +138,7 @@ jobs:
           echo "Validating $CANDIDATE_SUBMODULE@$CANDIDATE_REVISION"
 
       - name: Checkout BPF ${{ env.BPF_VERSION }} kernel
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: refs/heads/${{ env.KERNEL_REF }}
           path: kernel
@@ -206,7 +206,7 @@ jobs:
 
       - name: Upload build log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log-${{ env.KSU_VARIANT }}-bpf-${{ env.BPF_VERSION }}-susfs-${{ env.ENABLE_SUSFS }}${{ env.NOMOUNT_SUFFIX }}
           path: ${{ runner.temp }}/build.log

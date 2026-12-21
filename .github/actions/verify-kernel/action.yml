@@ -108,7 +108,6 @@ runs:
 
         if [[ "$FGETPRIORITY_ENABLE" == yes ]]; then
           grep -Fxq 'CONFIG_FGETPRIORITY=y' "$OUT_DIR/.config"
-          test -L drivers/fgetpriority
-          grep -q "drivers/fgetpriority/Kconfig" drivers/Kconfig
+          test -s "$OUT_DIR/drivers/fgetpriority/main.o"
           echo "fgetpriority is compiled into the kernel"
         fi
