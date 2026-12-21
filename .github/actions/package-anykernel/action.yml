@@ -20,15 +20,12 @@ runs:
         cp -v "$OUT_DIR/arch/arm64/boot/Image" "$AK_DIR/Image"
         ls -lh "$AK_DIR/Image"
 
-        suffix=""
-        if [[ "$VPNHIDE_ENABLE" == yes ]]; then
-          suffix="${suffix}-vpnhide"
+        susfs=""
+        if [[ "$ENABLE_SUSFS" == yes ]]; then
+          susfs="-SUSFS"
         fi
-        if [[ "$FGETPRIORITY_ENABLE" == yes ]]; then
-          suffix="${suffix}-fgetpriority"
-        fi
-
-        zip_name="Aigis-${KSU_LABEL}-bpf-${BPF_VERSION}-${ENABLE_SUSFS}SuSFS${NOMOUNT_SUFFIX}${suffix}.zip"
+        # Build date and kernel commit, e.g. Aigis-Kernel-BakaSU-SUSFS-BPF5.15-20261125-f13bd5bf.zip
+        zip_name="Aigis-Kernel-${KSU_LABEL}${susfs}-BPF${BPF_VERSION}${NOMOUNT_SUFFIX}-$(date +%Y%m%d)-$(git rev-parse --short=8 HEAD).zip"
 
         mkdir -p "$GITHUB_WORKSPACE/dist"
         (

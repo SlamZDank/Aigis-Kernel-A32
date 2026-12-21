@@ -78,7 +78,7 @@ env:
   TOOLCHAIN_REPO: ZyCromerZ/Clang
   TOOLCHAIN_RELEASE: 14.0.6-20260619-release
   KSU_VARIANT: ${{ inputs.kernel_su }}
-  KSU_LABEL: ${{ inputs.kernel_su == 'bakasu' && 'BakaSU' || (inputs.kernel_su == 'ksunext' && 'KernelSU-Next' || 'No-KernelSU') }}
+  KSU_LABEL: ${{ inputs.kernel_su == 'bakasu' && 'BakaSU' || (inputs.kernel_su == 'ksunext' && 'KSU-Next' || 'No-KSU') }}
   BPF_VERSION: ${{ inputs.bpf_version }}
   ENABLE_SUSFS: ${{ inputs.kernel_su == 'none' && 'no' || inputs.enable_susfs }}
   INCLUDE_NOMOUNT: ${{ inputs.include_nomount && 'yes' || 'no' }}
