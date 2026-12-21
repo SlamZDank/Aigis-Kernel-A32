@@ -1,0 +1,207 @@
+name: Build All Variants
+run-name: A32 · All variants${{ inputs.release && ' + release' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish a GitHub release when every build succeeds
+        type: boolean
+        default: false
+      changes:
+        description: 'Changes for the release (separate entries with |)'
+        type: string
+        default: ''
+      tag:
+        description: 'Release tag (empty = build-<date>-<run number>)'
+        type: string
+        default: ''
+      title:
+        description: 'Release title (empty = same as the tag)'
+        type: string
+        default: ''
+      prerelease:
+        description: Mark the release as a pre-release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # Kernel branch that release tags point to. It must not contain
+  # .github/workflows files: GITHUB_TOKEN may not tag such commits.
+  RELEASE_BRANCH: kernel-4.14-bpf5.15-legion
+
+jobs:
+  # Runs before the builds so a bad tag or missing changes fails right away.
+  prepare:
+    name: Prepare release
+    if: inputs.release
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CHANGES: ${{ inputs.changes }}
+      TAG: ${{ inputs.tag }}
+      TITLE: ${{ inputs.title }}
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      title: ${{ steps.release.outputs.title }}
+      commit: ${{ steps.release.outputs.commit }}
+      notes: ${{ steps.release.outputs.notes }}
+
+    steps:
+      - name: Check inputs and write release notes
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/kernel-ci ]]; then
+            echo '::error::Releases can only be made from the kernel-ci branch.'
+            exit 1
+          fi
+
+          # The input box is a single line, so "|" (or a typed \n) starts a new
+          # entry. Entries that already look like Markdown blocks are kept as is.
+          entries=$(printf '%s\n' "$CHANGES" \
+            | sed -e 's/\\n/\n/g' -e 's/|/\n/g' \
+            | sed -E -e 's/^[[:space:]]+//' -e 's/[[:space:]]+$//' -e '/^$/d' \
+                -e '/^([-*>] |#+ |__|\*\*)/!s/^/- /')
+          if [[ -z "$entries" ]]; then
+            echo '::error::Fill in the changes box to publish a release.'
+            exit 1
+          fi
+
+          tag=${TAG:-build-$(date -u +%Y%m%d)-$GITHUB_RUN_NUMBER}
+          if [[ ! "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || ! git check-ref-format "refs/tags/$tag"; then
+            echo "::error::Invalid tag. Use only letters, digits, dots, dashes and underscores."
+            exit 1
+          fi
+          existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -qxF "refs/tags/$tag" <<< "$existing"; then
+            echo "::error::Tag $tag already exists."
+            exit 1
+          fi
+
+          commit=$(gh api "repos/$GH_REPO/commits/$RELEASE_BRANCH" --jq .sha)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          # Fails with 404 when the repository has no release yet.
+          previous=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name) || previous=''
+
+          {
+            if [[ -n "$previous" ]]; then
+              echo "**Full Changelog**: $GITHUB_SERVER_URL/$GH_REPO/compare/$previous...$tag"
+              echo
+            fi
+            echo '## Changes'
+            echo
+            printf '%s\n' "$entries"
+            echo
+            echo 'All builds include `NoMount`, `VPNHide` and the `fgetpriority` patch.'
+            echo
+            echo '__If you are facing bootloops: refer to the instructions of the [valhall release](https://github.com/SlamZDank/Aigis-Kernel-A32/releases/tag/GPU-Update) (but use any anykernel3 zip provided here instead)__'
+          } > "$RUNNER_TEMP/notes.md"
+
+          delimiter="notes-$(openssl rand -hex 16)"
+          {
+            echo "tag=$tag"
+            echo "title=${TITLE:-$tag}"
+            echo "commit=$commit"
+            echo "notes<<$delimiter"
+            cat "$RUNNER_TEMP/notes.md"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "Release \`$tag\` at \`${commit:0:12}\` will be published with these notes:"
+            echo
+            cat "$RUNNER_TEMP/notes.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: ${{ matrix.kernel_su }} / BPF ${{ matrix.bpf_version }} / SUSFS ${{ matrix.enable_susfs }}
+    needs: prepare
+    # prepare is skipped when no release was requested.
+    if: ${{ !cancelled() && needs.prepare.result != 'failure' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel_su: [bakasu, ksunext, none]
+        bpf_version: ['5.15', '5.10']
+        enable_susfs: ['yes', 'no']
+        exclude:
+          # SUSFS requires KernelSU.
+          - kernel_su: none
+            enable_susfs: 'yes'
+    uses: ./.github/workflows/build-kernel.yml
+    with:
+      kernel_su: ${{ matrix.kernel_su }}
+      bpf_version: ${{ matrix.bpf_version }}
+      enable_susfs: ${{ matrix.enable_susfs }}
+      include_nomount: true
+      vpnhide: true
+      fgetpriority: true
+      candidate_submodule: ''
+      candidate_revision: ''
+
+  release:
+    name: Publish release
+    needs: [prepare, build]
+    if: inputs.release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      TITLE: ${{ needs.prepare.outputs.title }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
+      NOTES: ${{ needs.prepare.outputs.notes }}
+      PRERELEASE: ${{ inputs.prerelease }}
+      # Number of combinations in the build matrix above.
+      EXPECTED_ZIPS: 10
+
+    steps:
+      - name: Download flashable ZIPs and checksums
+        uses: actions/download-artifact@v8
+        with:
+          pattern: Aigis-*
+          path: dist
+          merge-multiple: true
+          # The kernel ZIPs are uploaded unarchived and must stay packed.
+          skip-decompress: true
+
+      - name: Verify ZIPs
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          ls -l
+          shopt -s nullglob
+          zips=(*.zip)
+          if (( ${#zips[@]} != EXPECTED_ZIPS )); then
+            echo "::error::Expected $EXPECTED_ZIPS ZIPs, found ${#zips[@]}."
+            exit 1
+          fi
+          for zip in "${zips[@]}"; do
+            sha256sum -c "$zip.sha256"
+          done
+
+      - name: Publish release
+        shell: bash
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GH_REPO/commits/$RELEASE_BRANCH" --jq .sha)
+          if [[ "$current" != "$COMMIT" ]]; then
+            echo "::warning::$RELEASE_BRANCH moved during this run. Check the build logs: some ZIPs may be newer than the tagged commit."
+          fi
+
+          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
+          args=(--target "$COMMIT" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md")
+          if [[ "$PRERELEASE" == true ]]; then
+            args+=(--prerelease)
+          fi
+          url=$(gh release create "$TAG" "${args[@]}" dist/*.zip)
+          echo "Published $url" | tee -a "$GITHUB_STEP_SUMMARY"
