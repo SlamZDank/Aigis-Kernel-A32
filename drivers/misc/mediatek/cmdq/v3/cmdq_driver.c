@@ -1312,6 +1312,7 @@ static int cmdq_remove(struct platform_device *pDevice)
 static int cmdq_suspend(struct device *pDevice)
 {
 	CMDQ_LOG("%s ignore\n", __func__);
+	cmdq_mdp_boost_stop();
 	return cmdq_core_suspend();
 }
 

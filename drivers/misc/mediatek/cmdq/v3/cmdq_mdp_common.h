@@ -216,6 +216,7 @@ struct cmdqRecStruct *cmdq_mdp_get_valid_handle(unsigned long job);
 s32 cmdq_mdp_wait(struct cmdqRecStruct *handle,
 	struct cmdqRegValueStruct *results);
 s32 cmdq_mdp_flush(struct cmdqCommandStruct *desc, bool user_space);
+void cmdq_mdp_boost_stop(void);
 void cmdq_mdp_suspend(void);
 void cmdq_mdp_resume(void);
 void cmdq_mdp_release_task_by_file_node(void *file_node);

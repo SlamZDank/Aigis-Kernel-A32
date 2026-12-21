@@ -51,6 +51,78 @@ static struct pm_qos_request isp_clk_qos_request[MDP_TOTAL_THREAD];
 #ifdef CONFIG_MTK_SMI_EXT
 static u64 g_freq_steps[MAX_FREQ_STEP];
 static u32 step_size;
+
+/*
+ * The per-task clock request below is pixels / (deadline - now), i.e. just
+ * enough to finish at the deadline. A video frame goes through MDP twice
+ * (decoder post-processing, then hwcomposer) and the display waits for the
+ * second pass, so finishing "just in time" delays the whole screen update.
+ * Request the top step while MDP is in use and drop it again shortly after
+ * the last task. The hold time avoids switching vcore for every frame.
+ */
+static unsigned int mdp_boost_hold_ms = 100;
+module_param(mdp_boost_hold_ms, uint, 0644);
+MODULE_PARM_DESC(mdp_boost_hold_ms,
+	"keep MDP at its top clock this long after a task, 0 to disable");
+
+#define MDP_BOOST_HOLD_MAX_MS	1000
+
+static struct pm_qos_request mdp_boost_qos_request;
+static DEFINE_MUTEX(mdp_boost_mutex);
+static bool mdp_boost_ready;
+static bool mdp_boosted;
+
+static void mdp_boost_drop_locked(void)
+{
+	if (!mdp_boosted)
+		return;
+	pm_qos_update_request(&mdp_boost_qos_request, PM_QOS_DEFAULT_VALUE);
+	mdp_boosted = false;
+}
+
+static void mdp_boost_timeout(struct work_struct *work)
+{
+	mutex_lock(&mdp_boost_mutex);
+	/* re-armed while we were waiting for the lock: leave it to that run */
+	if (!delayed_work_pending(to_delayed_work(work)))
+		mdp_boost_drop_locked();
+	mutex_unlock(&mdp_boost_mutex);
+}
+static DECLARE_DELAYED_WORK(mdp_boost_work, mdp_boost_timeout);
+
+static void mdp_boost_kick(void)
+{
+	unsigned int hold = READ_ONCE(mdp_boost_hold_ms);
+
+	if (!hold)
+		return;
+	hold = min_t(unsigned int, hold, MDP_BOOST_HOLD_MAX_MS);
+
+	mutex_lock(&mdp_boost_mutex);
+	if (mdp_boost_ready) {
+		if (!mdp_boosted) {
+			pm_qos_update_request(&mdp_boost_qos_request,
+				(s32)g_freq_steps[0]);
+			mdp_boosted = true;
+		}
+		mod_delayed_work(system_wq, &mdp_boost_work,
+			msecs_to_jiffies(hold));
+	}
+	mutex_unlock(&mdp_boost_mutex);
+}
+
+/* do not carry the request into suspend, or past driver removal */
+void cmdq_mdp_boost_stop(void)
+{
+	cancel_delayed_work_sync(&mdp_boost_work);
+	mutex_lock(&mdp_boost_mutex);
+	mdp_boost_drop_locked();
+	mutex_unlock(&mdp_boost_mutex);
+}
+#else
+void cmdq_mdp_boost_stop(void)
+{
+}
 #endif	/* CONFIG_MTK_SMI_EXT */
 
 #ifdef PMQOS_VERSION2
@@ -1896,6 +1968,12 @@ static void cmdq_mdp_init_pmqos(void)
 		g_freq_steps[0] = 700;
 	if (result < 0)
 		CMDQ_ERR("get MMDVFS freq steps failed, result: %d\n", result);
+
+	pm_qos_add_request(&mdp_boost_qos_request,
+		PM_QOS_MDP_FREQ, PM_QOS_DEFAULT_VALUE);
+	mutex_lock(&mdp_boost_mutex);
+	mdp_boost_ready = true;
+	mutex_unlock(&mdp_boost_mutex);
 #endif	/* CONFIG_MTK_SMI_EXT */
 }
 
@@ -1956,6 +2034,15 @@ void cmdq_mdp_init(void)
 void cmdq_mdp_deinit(void)
 {
 	s32 i = 0;
+
+#ifdef CONFIG_MTK_SMI_EXT
+	cmdq_mdp_boost_stop();
+	mutex_lock(&mdp_boost_mutex);
+	if (mdp_boost_ready)
+		pm_qos_remove_request(&mdp_boost_qos_request);
+	mdp_boost_ready = false;
+	mutex_unlock(&mdp_boost_mutex);
+#endif	/* CONFIG_MTK_SMI_EXT */
 
 	for (i = 0; i < MDP_TOTAL_THREAD; i++) {
 #ifdef PMQOS_VERSION2
@@ -2395,6 +2482,13 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 		__func__, handle, handle->engineFlag, handle->thread);
 
 	mdp_curr_pmqos = (struct mdp_pmqos *)handle->prop_addr;
+
+	/* camera/ISP work keeps the stock clock policy */
+	if (mdp_curr_pmqos->mdp_total_pixel &&
+		!(handle->engineFlag & ((1LL << CMDQ_ENG_MDP_CAMIN)
+		| CMDQ_ENG_ISP_GROUP_BITS)))
+		mdp_boost_kick();
+
 	pmqos_curr_record->submit_tm = curr_time;
 	pmqos_curr_record->end_tm.tv_sec = mdp_curr_pmqos->tv_sec;
 	pmqos_curr_record->end_tm.tv_usec = mdp_curr_pmqos->tv_usec;
