@@ -129,7 +129,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$CANDIDATE_SUBMODULE" in
-            BakaSU|KernelSU-Next|SUSFS|NoMount) ;;
+            BakaSU|KernelSU-Next|SUSFS|NoMount|VPNHide|fgetpriority) ;;
             *) echo "::error::Unknown submodule: $CANDIDATE_SUBMODULE"; exit 1 ;;
           esac
           [[ "$CANDIDATE_REVISION" =~ ^[0-9a-f]{40}$ ]]
@@ -200,8 +200,12 @@ jobs:
           if [[ "$INCLUDE_NOMOUNT" == yes ]]; then
             echo "NoMount SHA   : $(git -C NoMount rev-parse HEAD)"
           fi
-          echo "VPNHide       : $VPNHIDE_ENABLE"
-          echo "fgetpriority  : $FGETPRIORITY_ENABLE"
+          if [[ "$VPNHIDE_ENABLE" == yes ]]; then
+            echo "VPNHide SHA   : $(git -C vpnhide rev-parse HEAD)"
+          fi
+          if [[ "$FGETPRIORITY_ENABLE" == yes ]]; then
+            echo "fgetprio SHA  : $(git -C fgetpriority rev-parse HEAD)"
+          fi
           echo "Toolchain     : $TOOLCHAIN"
           echo "OUT_DIR       : $OUT_DIR"
           echo "drivers/kernelsu -> $(readlink drivers/kernelsu 2>/dev/null || echo 'missing')"

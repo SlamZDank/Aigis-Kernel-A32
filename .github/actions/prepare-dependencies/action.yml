@@ -1,5 +1,5 @@
 name: Prepare selected dependencies
-description: Clone and patch the selected NoMount and KernelSU dependencies into the kernel tree.
+description: Clone the selected dependencies into the kernel tree at their pinned revisions and patch in NoMount and KernelSU.
 
 runs:
   using: composite
@@ -36,6 +36,13 @@ runs:
           checkout_dependency "$KSU_SUBMODULE" "$KSU_DIR"
           git apply --whitespace=nowarn "$ci/patches/kernelsu/$KSU_VARIANT.patch"
           test "$(readlink drivers/kernelsu)" = "../$KSU_DIR/kernel"
+        fi
+        # Patched in later by patch-vpnhide and patch-fgetpriority.
+        if [[ "$VPNHIDE_ENABLE" == yes ]]; then
+          checkout_dependency VPNHide vpnhide
+        fi
+        if [[ "$FGETPRIORITY_ENABLE" == yes ]]; then
+          checkout_dependency fgetpriority fgetpriority
         fi
         echo "Dependency pins: kernel-ci@$(git -C "$ci" rev-parse HEAD)"
         echo "Kernel source: $KERNEL_REF@$(git rev-parse HEAD)"

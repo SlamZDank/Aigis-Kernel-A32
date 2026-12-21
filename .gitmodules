@@ -14,3 +14,11 @@
 	path = SUSFS
 	url = https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git
 	branch = mainline
+[submodule "VPNHide"]
+	path = VPNHide
+	url = https://github.com/soranerai/vpnhide_next_backend.git
+	branch = 4.14-support
+[submodule "fgetpriority"]
+	path = fgetpriority
+	url = https://github.com/aerath-stuff/fgetpriority.git
+	branch = master

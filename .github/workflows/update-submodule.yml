@@ -14,6 +14,8 @@ on:
           - ksunext
           - susfs
           - nomount
+          - vpnhide
+          - fgetpriority
 
 permissions:
   contents: read
@@ -51,6 +53,8 @@ jobs:
             ksunext) submodule=KernelSU-Next ;;
             susfs) submodule=SUSFS ;;
             nomount) submodule=NoMount ;;
+            vpnhide) submodule=VPNHide ;;
+            fgetpriority) submodule=fgetpriority ;;
             *) echo "::error::Unknown dependency: $DEPENDENCY"; exit 1 ;;
           esac
 
@@ -65,8 +69,9 @@ jobs:
             exit 0
           fi
 
-          # Test only combinations that use the dependency being updated.
-          matrix=$(jq -cn --arg dependency "$DEPENDENCY" '{
+          # Test only combinations that use the dependency being updated. VPNHide
+          # and fgetpriority are tested the way Build All Variants ships them.
+          matrix=$(jq -cn --arg dependency "$DEPENDENCY" '($dependency == "vpnhide" or $dependency == "fgetpriority") as $extras | {
             include: [
               ["bakasu", "ksunext", "none"][] as $variant
                 | ["5.10", "5.15"][] as $bpf
@@ -74,8 +79,8 @@ jobs:
                 | [false, true][] as $nomount
                 | select($variant != "none" or $susfs == "no")
                 | select(($dependency == "nomount" and $nomount) or $dependency == $variant
-                    or ($dependency == "susfs" and $susfs == "yes"))
-                | {kernel_su: $variant, bpf_version: $bpf, enable_susfs: $susfs, include_nomount: $nomount}
+                    or ($dependency == "susfs" and $susfs == "yes") or ($extras and $nomount))
+                | {kernel_su: $variant, bpf_version: $bpf, enable_susfs: $susfs, include_nomount: $nomount, extras: $extras}
             ]
           }')
           {
@@ -97,6 +102,8 @@ jobs:
       bpf_version: ${{ matrix.bpf_version }}
       enable_susfs: ${{ matrix.enable_susfs }}
       include_nomount: ${{ matrix.include_nomount }}
+      vpnhide: ${{ matrix.extras }}
+      fgetpriority: ${{ matrix.extras }}
       candidate_submodule: ${{ needs.prepare.outputs.submodule }}
       candidate_revision: ${{ needs.prepare.outputs.revision }}
 

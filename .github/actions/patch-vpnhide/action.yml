@@ -1,11 +1,7 @@
 name: Patch VPNHide
-description: Clone the VPNHide Next 4.14 source branch and inject its in-tree hooks into the kernel.
+description: Inject the in-tree hooks of the pinned VPNHide Next source into the kernel.
 
 inputs:
-  branch:
-    description: vpnhide_next_backend branch to clone.
-    required: false
-    default: '4.14-support'
   profile:
     description: apply.sh compatibility profile to use.
     required: false
@@ -20,16 +16,11 @@ runs:
         set -euo pipefail
         cd "$GITHUB_WORKSPACE/kernel"
 
-        # Patch only if the VPNHIDE symbol is not already defined in any Kconfig
-        if grep -rqsE --exclude-dir=.git --include='Kconfig*' '^config[[:space:]]+VPNHIDE[[:space:]]*$' .; then
+        # Patch only if the kernel does not ship VPNHide already
+        if [[ -e security/vpnhide ]]; then
           echo "[-] Kernel already has VPNHide embedded, skipped."
           exit 0
         fi
-
-        # Clean up any leftover directory before cloning
-        rm -rf vpnhide
-        git clone --depth=1 --branch "${{ inputs.branch }}" \
-          https://github.com/soranerai/vpnhide_next_backend.git vpnhide
 
         # The 4.14 injector predates the BPF iterator backport and the
         # __inet6_bind / __sys_setsockopt / __sys_getsockopt splits used by

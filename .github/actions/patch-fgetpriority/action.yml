@@ -1,5 +1,5 @@
 name: Patch fgetpriority
-description: Clone the fgetpriority source and register it in the kernel drivers tree.
+description: Register the pinned fgetpriority source in the kernel drivers tree.
 
 runs:
   using: composite
@@ -16,15 +16,11 @@ runs:
           exit 0
         fi
 
-        # Clean up any leftover directory before cloning
-        rm -rf fgetpriority
-        git clone --depth=1 https://github.com/aerath-stuff/fgetpriority.git fgetpriority
-
         # Verify whether Kconfig is inside fgetpriority/kernel or the repository root
         SRC=fgetpriority/kernel
         [ -f "$SRC/Kconfig" ] || SRC=fgetpriority
         if [ ! -f "$SRC/Kconfig" ]; then
-          echo "::error::fgetpriority Kconfig not found in the cloned repository."
+          echo "::error::fgetpriority Kconfig not found in the pinned source."
           exit 1
         fi
 
