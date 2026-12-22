@@ -4,7 +4,7 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=Kernel Made By SlamZDank
+kernel.string=Time to reflash the kernel, as they say!
 do.devicecheck=1
 do.modules=0
 do.systemless=1
