@@ -22,9 +22,9 @@ runs:
           exit 0
         fi
 
-        # The 4.14 injector predates the BPF iterator backport and the
-        # __inet6_bind / __sys_setsockopt / __sys_getsockopt splits used by
-        # this kernel. Apply the local injector fixes before running it.
+        # The injector does not know this kernel's __sys_bind / __sys_listen /
+        # __sys_connect / __sys_get*name splits, and checks an unset device in
+        # the IPv6 route list. Apply the local fixes before running it.
         injector_patch="$GITHUB_WORKSPACE/ci/patches/vpnhide/0001-inject-legacy-4.14-fixes.patch"
         if git -C vpnhide apply --check --whitespace=nowarn "$injector_patch" 2>/dev/null; then
           git -C vpnhide apply --whitespace=nowarn "$injector_patch"

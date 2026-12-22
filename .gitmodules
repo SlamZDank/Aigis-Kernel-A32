@@ -17,7 +17,7 @@
 [submodule "VPNHide"]
 	path = VPNHide
 	url = https://github.com/soranerai/vpnhide_next_backend.git
-	branch = 4.14-support
+	branch = main
 [submodule "fgetpriority"]
 	path = fgetpriority
 	url = https://github.com/aerath-stuff/fgetpriority.git
