@@ -236,6 +236,9 @@ void fib_del_ifaddr(struct in_ifaddr *, struct in_ifaddr *);
 void rt_add_uncached_list(struct rtable *rt);
 void rt_del_uncached_list(struct rtable *rt);
 
+struct fib_nh_exception;
+void fnhe_update_pmtu(struct fib_nh_exception *fnhe, u32 new, u32 orig);
+
 static inline void __attribute__((no_sanitize("null"))) ip_rt_put(struct rtable *rt)
 {
 	/* dst_release() accepts a NULL parameter.

@@ -1855,6 +1855,17 @@ struct net *rtnl_link_get_net(struct net *src_net, struct nlattr *tb[])
 }
 EXPORT_SYMBOL(rtnl_link_get_net);
 
+/* A device that lives in another netns than its link netns may only be
+ * changed by someone who is privileged in the link netns as well.
+ */
+bool rtnl_dev_link_net_capable(const struct net_device *dev,
+			       const struct net *link_net)
+{
+	return net_eq(link_net, dev_net(dev)) ||
+	       ns_capable(link_net->user_ns, CAP_NET_ADMIN);
+}
+EXPORT_SYMBOL_GPL(rtnl_dev_link_net_capable);
+
 static int validate_linkmsg(struct net_device *dev, struct nlattr *tb[])
 {
 	if (dev) {
@@ -2260,6 +2271,10 @@ static int do_setlink(const struct sk_buff *skb,
 		unsigned int value = nla_get_u32(tb[IFLA_TXQLEN]);
 		unsigned int orig_len = dev->tx_queue_len;
 
+		if (value > S16_MAX) {
+			err = -ERANGE;
+			goto errout;
+		}
 		if (dev->tx_queue_len ^ value) {
 			dev->tx_queue_len = value;
 			err = call_netdevice_notifiers(
@@ -2619,6 +2634,9 @@ struct net_device *rtnl_create_link(struct net *net,
 
 	if (num_rx_queues < 1 || num_rx_queues > 4096)
 		return ERR_PTR(-EINVAL);
+
+	if (tb[IFLA_TXQLEN] && nla_get_u32(tb[IFLA_TXQLEN]) > S16_MAX)
+		return ERR_PTR(-ERANGE);
 
 	dev = alloc_netdev_mqs(ops->priv_size, ifname, name_assign_type,
 			       ops->setup, num_tx_queues, num_rx_queues);

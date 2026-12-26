@@ -557,11 +557,13 @@ void __qdisc_calculate_pkt_len(struct sk_buff *skb,
 
 	pkt_len <<= stab->szopts.size_log;
 out:
-	if (unlikely(pkt_len < 1))
-		pkt_len = 1;
+	/* A size table can inflate qdisc_pkt_len() beyond any real packet
+	 * (via overhead, the data table, or size_log); cap it so deficit
+	 * schedulers such as DRR/ETS terminate their refill loops.
+	 */
+	pkt_len = clamp_t(int, pkt_len, 1, QDISC_PKT_LEN_MAX);
 	qdisc_skb_cb(skb)->pkt_len = pkt_len;
 }
-EXPORT_SYMBOL(__qdisc_calculate_pkt_len);
 
 void qdisc_warn_nonwc(const char *txt, struct Qdisc *qdisc)
 {
@@ -906,6 +908,9 @@ static int qdisc_graft(struct net_device *dev, struct Qdisc *parent,
 	if (parent == NULL) {
 		unsigned int i, num_q, ingress;
 
+		if (new)
+			new->depth = 0;
+
 		ingress = 0;
 		num_q = dev->num_tx_queues;
 		if ((q && q->flags & TCQ_F_INGRESS) ||
@@ -963,14 +968,22 @@ skip:
 			if (cl) {
 				if (new && new->ops == &noqueue_qdisc_ops)
 					err = -EINVAL;
+				else if (new && !(parent->flags & TCQ_F_MQROOT) &&
+					 rcu_access_pointer(new->stab))
+					err = -EINVAL;
+				else if (new && parent->depth >= 7)
+					err = -E2BIG;
 				else
 					err = cops->graft(parent, cl, new, &old);
 			} else {
 				err = -ENOENT;
 			}
 		}
-		if (!err)
+		if (!err) {
+			if (new)
+				new->depth = parent->depth + 1;
 			notify_and_destroy(net, skb, n, classid, old, new);
+		}
 	}
 	return err;
 }
@@ -1874,6 +1887,12 @@ static int tc_ctl_tclass(struct sk_buff *skb, struct nlmsghdr *n,
 			err = -EINVAL;
 			goto out;
 		}
+	}
+
+	/* Prevent creation of traffic classes with classid TC_H_ROOT */
+	if (clid == TC_H_ROOT) {
+		NL_SET_ERR_MSG(extack, "Cannot create traffic class with classid TC_H_ROOT");
+		return -EINVAL;
 	}
 
 	new_cl = cl;

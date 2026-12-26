@@ -979,8 +979,11 @@ fb_set_var(struct fb_info *info, struct fb_var_screeninfo *var)
 		    ret = fb_notifier_call_chain(FB_EVENT_MODE_DELETE, &event);
 		}
 
-		if (!ret)
-		    fb_delete_videomode(&mode1, &info->modelist);
+		if (!ret) {
+			if (info->mode && fb_mode_is_equal(info->mode, &mode1))
+				info->mode = NULL;
+			fb_delete_videomode(&mode1, &info->modelist);
+		}
 
 
 		ret = (ret) ? -EINVAL : 0;
@@ -1725,6 +1728,9 @@ static int do_register_framebuffer(struct fb_info *fb_info)
 
 	if (!fb_info->pixmap.blit_y)
 		fb_info->pixmap.blit_y = ~(u32)0;
+
+	if (i >= FB_MAX)
+		return -ENXIO;
 
 	if (!fb_info->modelist.prev || !fb_info->modelist.next)
 		INIT_LIST_HEAD(&fb_info->modelist);

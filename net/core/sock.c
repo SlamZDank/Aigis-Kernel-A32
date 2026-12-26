@@ -832,6 +832,7 @@ bool sk_mc_loop(struct sock *sk)
 {
 	if (dev_recursion_level())
 		return false;
+	sk = sk_to_full_sk(sk);
 	if (!sk)
 		return true;
 	switch (READ_ONCE(sk->sk_family)) {
@@ -1093,6 +1094,12 @@ set_rcvbuf:
 	case SO_ATTACH_FILTER: {
 		struct sock_fprog fprog;
 
+		if (sk->sk_type == SOCK_STREAM &&
+		    sk->sk_protocol == IPPROTO_TCP &&
+		    !ns_capable(sock_net(sk)->user_ns, CAP_NET_ADMIN)) {
+			ret = -EPERM;
+			break;
+		}
 		ret = copy_bpf_fprog_from_user(&fprog, USER_SOCKPTR(optval),
 					       optlen);
 		if (!ret)
@@ -1945,6 +1952,7 @@ struct sock *sk_clone_lock(const struct sock *sk, const gfp_t priority)
 			get_net(sock_net(newsk));
 		sk_node_init(&newsk->sk_node);
 		sock_lock_init(newsk);
+		spin_lock_init(&newsk->sk_peer_lock);
 		bh_lock_sock(newsk);
 		newsk->sk_backlog.head	= newsk->sk_backlog.tail = NULL;
 		newsk->sk_backlog.len = 0;
@@ -3356,6 +3364,9 @@ void sk_common_release(struct sock *sk)
 	 */
 
 	sk->sk_prot->unhash(sk);
+
+	if (sk->sk_socket)
+		sk->sk_socket->sk = NULL;
 
 	/*
 	 * In this point socket cannot receive new packets, but it is possible

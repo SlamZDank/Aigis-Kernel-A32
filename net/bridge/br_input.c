@@ -115,6 +115,7 @@ static void br_do_proxy_arp(struct sk_buff *skb, struct net_bridge *br,
 
 	n = neigh_lookup(&arp_tbl, &tip, dev);
 	if (n) {
+		const struct net_bridge_port *dst;
 		struct net_bridge_fdb_entry *f;
 
 		if (!(n->nud_state & NUD_VALID)) {
@@ -123,8 +124,9 @@ static void br_do_proxy_arp(struct sk_buff *skb, struct net_bridge *br,
 		}
 
 		f = br_fdb_find_rcu(br, n->ha, vid);
+		dst = f ? READ_ONCE(f->dst) : NULL;
 		if (f && ((p->flags & BR_PROXYARP) ||
-			  (f->dst && (f->dst->flags & BR_PROXYARP_WIFI)))) {
+			  (dst && (dst->flags & BR_PROXYARP_WIFI)))) {
 			arp_send(ARPOP_REPLY, ETH_P_ARP, sip, skb->dev, tip,
 				 sha, n->ha, sha);
 			BR_INPUT_SKB_CB(skb)->proxyarp_replied = true;

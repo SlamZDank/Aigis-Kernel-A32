@@ -2225,6 +2225,7 @@ static long unix_stream_data_wait(struct sock *sk, long timeo,
 				  bool freezable)
 {
 	struct sk_buff *tail;
+	bool changed;
 	DEFINE_WAIT(wait);
 
 	unix_state_lock(sk);
@@ -2232,9 +2233,15 @@ static long unix_stream_data_wait(struct sock *sk, long timeo,
 	for (;;) {
 		prepare_to_wait(sk_sleep(sk), &wait, TASK_INTERRUPTIBLE);
 
+		/* A concurrent reader can unlink and free the tail skb, so only
+		 * look at its length while the queue is locked.
+		 */
+		spin_lock(&sk->sk_receive_queue.lock);
 		tail = skb_peek_tail(&sk->sk_receive_queue);
-		if (tail != last ||
-		    (tail && tail->len != last_len) ||
+		changed = tail != last || (tail && tail->len != last_len);
+		spin_unlock(&sk->sk_receive_queue.lock);
+
+		if (changed ||
 		    sk->sk_err ||
 		    (sk->sk_shutdown & RCV_SHUTDOWN) ||
 		    signal_pending(current) ||

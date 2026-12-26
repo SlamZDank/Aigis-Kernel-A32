@@ -54,21 +54,26 @@ static u32 seq_scale(u32 seq)
 
 #if IS_ENABLED(CONFIG_IPV6)
 u32 secure_tcpv6_ts_off(const struct net *net,
-			const __be32 *saddr, const __be32 *daddr)
+			const __be32 *saddr, const __be32 *daddr,
+			__be16 sport, __be16 dport)
 {
 	const struct {
 		struct in6_addr saddr;
 		struct in6_addr daddr;
+		__be16 sport;
+		__be16 dport;
 	} __aligned(SIPHASH_ALIGNMENT) combined = {
 		.saddr = *(struct in6_addr *)saddr,
 		.daddr = *(struct in6_addr *)daddr,
+		.sport = sport,
+		.dport = dport
 	};
 
 	if (net->ipv4.sysctl_tcp_timestamps != 1)
 		return 0;
 
 	ts_secret_init();
-	return siphash(&combined, offsetofend(typeof(combined), daddr),
+	return siphash(&combined, offsetofend(typeof(combined), dport),
 		       &ts_secret);
 }
 EXPORT_SYMBOL(secure_tcpv6_ts_off);
@@ -118,13 +123,15 @@ EXPORT_SYMBOL(secure_ipv6_port_ephemeral);
 #endif
 
 #ifdef CONFIG_INET
-u32 secure_tcp_ts_off(const struct net *net, __be32 saddr, __be32 daddr)
+u32 secure_tcp_ts_off(const struct net *net, __be32 saddr, __be32 daddr,
+		      __be16 sport, __be16 dport)
 {
 	if (net->ipv4.sysctl_tcp_timestamps != 1)
 		return 0;
 
 	ts_secret_init();
-	return siphash_2u32((__force u32)saddr, (__force u32)daddr,
+	return siphash_3u32((__force u32)saddr, (__force u32)daddr,
+			    (__force u32)sport << 16 | (__force u32)dport,
 			    &ts_secret);
 }
 

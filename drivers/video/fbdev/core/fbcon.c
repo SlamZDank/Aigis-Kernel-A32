@@ -3371,6 +3371,17 @@ static void fbcon_exit(void)
 	fbcon_has_exited = 1;
 }
 
+void fbcon_delete_modelist(struct list_head *head)
+{
+	struct fb_modelist *modelist;
+	int i;
+
+	list_for_each_entry(modelist, head, list)
+		for (i = 0; i < MAX_NR_CONSOLES; i++)
+			if (fb_display[i].mode == &modelist->mode)
+				fb_display[i].mode = NULL;
+}
+
 void __init fb_console_init(void)
 {
 	int i;

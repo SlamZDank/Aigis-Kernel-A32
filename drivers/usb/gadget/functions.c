@@ -72,7 +72,7 @@ void usb_put_function_instance(struct usb_function_instance *fi)
 {
 	struct module *mod;
 
-	if (!fi)
+	if (!fi || !fi->fd)
 		return;
 
 	pr_info("%s fd name=%s\n", __func__, fi->fd->name);

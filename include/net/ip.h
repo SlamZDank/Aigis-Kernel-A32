@@ -294,7 +294,7 @@ static inline bool sysctl_dev_name_is_allowed(const char *name)
 
 static inline int inet_prot_sock(struct net *net)
 {
-	return net->ipv4.sysctl_ip_prot_sock;
+	return READ_ONCE(net->ipv4.sysctl_ip_prot_sock);
 }
 
 #else
@@ -382,7 +382,7 @@ static inline unsigned int ip_dst_mtu_maybe_forward(const struct dst_entry *dst,
 	struct net *net = dev_net(dst->dev);
 	unsigned int mtu;
 
-	if (net->ipv4.sysctl_ip_fwd_use_pmtu ||
+	if (READ_ONCE(net->ipv4.sysctl_ip_fwd_use_pmtu) ||
 	    ip_mtu_locked(dst) ||
 	    !forwarding)
 		return dst_mtu(dst);
@@ -668,6 +668,8 @@ static inline void ip_cmsg_recv(struct msghdr *msg, struct sk_buff *skb)
 }
 
 bool icmp_global_allow(void);
+void icmp_global_consume(void);
+
 extern int sysctl_icmp_msgs_per_sec;
 extern int sysctl_icmp_msgs_burst;
 

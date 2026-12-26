@@ -45,7 +45,7 @@ static noinline void __nft_trace_packet(struct nft_traceinfo *info,
 {
 	const struct nft_pktinfo *pkt = info->pkt;
 
-	if (!info->trace || !pkt->skb->nf_trace)
+	if (!info->trace || !info->nf_trace)
 		return;
 
 	info->chain = chain;
@@ -53,10 +53,23 @@ static noinline void __nft_trace_packet(struct nft_traceinfo *info,
 
 	nft_trace_notify(info);
 
+	/* the skb may be gone already */
+	if (info->verdict->code == NF_STOLEN)
+		return;
+
 	nf_log_trace(nft_net(pkt), nft_pf(pkt), nft_hook(pkt), pkt->skb,
 		     nft_in(pkt), nft_out(pkt), &trace_loginfo,
 		     "TRACE: %s:%s:%s:%u ",
 		     chain->table->name, chain->name, comments[type], rulenum);
+}
+
+static inline void nft_trace_copy_nftrace(struct nft_traceinfo *info)
+{
+	if (static_branch_unlikely(&nft_trace_enabled)) {
+		/* can't access skb->nf_trace after NF_STOLEN; use copy */
+		if (info->trace && info->verdict->code != NF_STOLEN)
+			info->nf_trace = info->pkt->skb->nf_trace;
+	}
 }
 
 static inline void nft_trace_packet(struct nft_traceinfo *info,
@@ -66,6 +79,7 @@ static inline void nft_trace_packet(struct nft_traceinfo *info,
 				    enum nft_trace_types type)
 {
 	if (static_branch_unlikely(&nft_trace_enabled)) {
+		nft_trace_copy_nftrace(info);
 		info->rule = rule;
 		__nft_trace_packet(info, chain, rulenum, type);
 	}
@@ -187,6 +201,7 @@ next_rule:
 		switch (regs.verdict.code) {
 		case NFT_BREAK:
 			regs.verdict.code = NFT_CONTINUE;
+			nft_trace_copy_nftrace(&info);
 			continue;
 		case NFT_CONTINUE:
 			nft_trace_packet(&info, chain, rule,
